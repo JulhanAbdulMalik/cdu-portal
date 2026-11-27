@@ -2,8 +2,8 @@
 // Halaman Pusat Lapor CDU - Sanggahan & Pelaporan Ketidaksesuaian Monitoring
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { prisma } from "@/lib/prisma";
 import { getLaporCduList } from "@/actions/lapor-cdu";
 import LaporCduClient from "./LaporCduClient";
@@ -22,14 +22,15 @@ interface LaporCduPageProps {
 }
 
 export default async function LaporCduPage({ searchParams }: LaporCduPageProps) {
-  const session = await auth();
+  const session = await getVerifiedSession();
 
-  if (!session?.user) {
+  if (!session) {
     redirect("/login");
   }
 
-  const userRole = (session.user as any)?.role as "SUPER_ADMIN" | "ADMIN" | "DOSEN";
-  const userProdiIds = ((session.user as any)?.prodiIds as string[]) || [];
+  const userRole = session.user.role as "SUPER_ADMIN" | "ADMIN" | "DOSEN";
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
 
   const resolvedSearchParams = await searchParams;
 
@@ -41,7 +42,7 @@ export default async function LaporCduPage({ searchParams }: LaporCduPageProps) 
     prisma.prodi.findMany({
       where: {
         isActive: true,
-        ...(userRole === "DOSEN" ? { id: { in: userProdiIds } } : {}),
+        ...(isDosen ? { id: { in: userProdiIds } } : {}),
       },
       select: { id: true, nama: true, kode: true },
       orderBy: { nama: "asc" },

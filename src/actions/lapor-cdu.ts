@@ -3,15 +3,16 @@
 // Server Actions untuk Fitur "Lapor CDU" (Sanggahan & Ketidaksesuaian Monitoring)
 
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { requireAuth, requireAdminOrSuper } from "@/lib/action-auth";
+import { sanitizeSafeUrl, sanitizeActionError } from "@/lib/security";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { KategoriLapor, StatusLapor } from "@prisma/client";
 
 // Skema validasi pembuatan laporan
 const createLaporSchema = z.object({
-  kelasId: z.string().min(1, "Kelas wajib dipilih"),
-  nomorSesi: z.number().min(1).max(16, "Nomor sesi harus antara 1 sampai 16"),
+  kelasId: z.string().trim().min(1, "Kelas wajib dipilih").max(64),
+  nomorSesi: z.number().int().min(1).max(16, "Nomor sesi harus antara 1 sampai 16"),
   kategori: z.enum([
     "KEHADIRAN_ALPHA",
     "LIVE_CONFERENCE",
@@ -19,28 +20,9 @@ const createLaporSchema = z.object({
     "DOSEN_PENGGANTI",
     "LAINNYA",
   ]),
-  keterangan: z.string().min(10, "Keterangan kendala minimal 10 karakter"),
-  tautanBukti: z.string().optional().nullable(),
+  keterangan: z.string().trim().min(10, "Keterangan kendala minimal 10 karakter").max(3000),
+  tautanBukti: z.string().max(1000).optional().nullable(),
 });
-
-// Helper otentikasi
-async function requireAuth() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    throw new Error("Sesi login tidak valid. Silakan masuk terlebih dahulu.");
-  }
-  return session;
-}
-
-// Helper otentikasi CDU Staff / Admin / Super Admin
-async function requireAdminOrSuper() {
-  const session = await requireAuth();
-  const role = (session.user as any)?.role;
-  if (role !== "ADMIN" && role !== "SUPER_ADMIN") {
-    throw new Error("Akses ditolak. Fitur verifikasi hanya dapat diakses oleh Staf CDU / Administrator.");
-  }
-  return session;
-}
 
 export interface LaporCduItem {
   id: string;
@@ -301,11 +283,32 @@ export async function getClassesForLaporForm(prodiId: string, semesterId?: strin
 // Mengambil status pratinjau sesi saat ini agar dosen tahu status sebelum lapor
 export async function getSesiStatusPreview(kelasId: string, nomorSesi: number) {
   try {
-    await requireAuth();
+    const session = await requireAuth();
+    const cleanKelasId = typeof kelasId === "string" ? kelasId.trim() : "";
+    if (!cleanKelasId || !Number.isInteger(nomorSesi) || nomorSesi < 1 || nomorSesi > 16) {
+      return { success: false, error: "Parameter kelas atau sesi tidak valid." };
+    }
+
+    // Proteksi IDOR untuk role DOSEN: pastikan kelas berasal dari prodi binaannya
+    if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
+      const kelas = await prisma.kelas.findUnique({
+        where: { id: cleanKelasId },
+        select: { mataKuliah: { select: { prodiId: true } } },
+      });
+      if (!kelas) {
+        return { success: false, error: "Kelas tidak ditemukan." };
+      }
+      if (!session.user.prodiIds.includes(kelas.mataKuliah.prodiId)) {
+        return {
+          success: false,
+          error: "Anda tidak memiliki wewenang mengakses pratinjau sesi prodi ini.",
+        };
+      }
+    }
 
     const sesi = await prisma.monitoringSesi.findUnique({
       where: {
-        kelasId_nomorSesi: { kelasId, nomorSesi },
+        kelasId_nomorSesi: { kelasId: cleanKelasId, nomorSesi },
       },
       select: {
         id: true,
@@ -323,7 +326,10 @@ export async function getSesiStatusPreview(kelasId: string, nomorSesi: number) {
 
     return { success: true, data: sesi };
   } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat preview sesi" };
+    return {
+      success: false,
+      error: sanitizeActionError("laporCdu.getSesiStatusPreview", error, "Gagal memuat preview sesi"),
+    };
   }
 }
 
@@ -337,10 +343,23 @@ export async function createLaporCdu(formData: {
 }) {
   try {
     const session = await requireAuth();
-    const userRole = (session.user as any)?.role;
-    const userProdiIds = ((session.user as any)?.prodiIds as string[]) || [];
+    const userRole = session.user.role;
+    const userProdiIds = session.user.prodiIds;
 
     const parsed = createLaporSchema.parse(formData);
+
+    // Validasi & sanitasi URL bukti (tolak skema berbahaya seperti javascript: / data:)
+    let safeTautanBukti: string | null = null;
+    if (parsed.tautanBukti && parsed.tautanBukti.trim().length > 0) {
+      const sanitized = sanitizeSafeUrl(parsed.tautanBukti, { allowRelative: false });
+      if (!sanitized) {
+        return {
+          success: false,
+          error: "Tautan bukti harus berupa URL http:// atau https:// yang valid.",
+        };
+      }
+      safeTautanBukti = sanitized;
+    }
 
     // Cari kelas dan prodi terkait
     const kelas = await prisma.kelas.findUnique({
@@ -356,8 +375,8 @@ export async function createLaporCdu(formData: {
 
     const prodiId = kelas.mataKuliah.prodiId;
 
-    // Jika role Dosen, pastikan prodi ini adalah prodi yang diizinkan
-    if (userRole === "DOSEN" && !userProdiIds.includes(prodiId)) {
+    // Jika bukan Admin/Super Admin, pastikan prodi ini adalah prodi yang diizinkan
+    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN" && !userProdiIds.includes(prodiId)) {
       return { success: false, error: "Anda tidak memiliki wewenang untuk melaporkan kelas di prodi ini." };
     }
 
@@ -367,10 +386,10 @@ export async function createLaporCdu(formData: {
         kelasId: parsed.kelasId,
         nomorSesi: parsed.nomorSesi,
         prodiId,
-        pelaporId: session.user.id!,
+        pelaporId: session.user.id,
         kategori: parsed.kategori,
         keterangan: parsed.keterangan.trim(),
-        tautanBukti: parsed.tautanBukti?.trim() || null,
+        tautanBukti: safeTautanBukti,
         status: "PENDING",
       },
     });
@@ -384,7 +403,10 @@ export async function createLaporCdu(formData: {
         error: error.issues[0]?.message || "Validasi laporan gagal",
       };
     }
-    return { success: false, error: error.message || "Gagal membuat laporan" };
+    return {
+      success: false,
+      error: sanitizeActionError("laporCdu.createLaporCdu", error, "Gagal membuat laporan"),
+    };
   }
 }
 

@@ -3,7 +3,8 @@
 // Optimized with High-Speed Aggregated Queries & Single-Flight In-Memory Cache
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import DashboardMetricSection from "@/components/dashboard/DashboardMetricSection";
 import MonitoringTrendChart from "@/components/dashboard/MonitoringTrendChart";
 import StatusDonutChart from "@/components/dashboard/StatusDonutChart";
@@ -17,12 +18,15 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const session = await auth();
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
 
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
-  const userName = session?.user?.name || "Admin";
+  const userRole = session.user.role;
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
+  const userName = session.user.name || "Admin";
 
   const data = await getDashboardData({
     isDosen,

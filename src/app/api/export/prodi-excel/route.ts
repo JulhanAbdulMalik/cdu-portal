@@ -2,21 +2,32 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getLaporanProdi } from "@/actions/laporan";
 import { getWeekDates, formatTanggalRange, formatPct } from "@/lib/utils";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession, resolveScopedProdiFilter } from "@/lib/action-auth";
+import { sanitizeWorkbookCells } from "@/lib/excel-export-utils";
+import {
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+} from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getVerifiedSession();
+    if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const userRole = (session.user as any).role;
-    const userProdiIds = ((session.user as any).prodiIds as string[]) || [];
-    const isDosen = userRole === "DOSEN";
-    const allowedProdiIds = isDosen ? userProdiIds : undefined;
+    const scope = resolveScopedProdiFilter(session);
+    if (scope.isDosen && scope.emptyScope) {
+      return NextResponse.json(
+        { error: "Forbidden. Anda tidak memiliki prodi yang ditugaskan." },
+        { status: 403 }
+      );
+    }
+
+    const isDosen = scope.isDosen;
+    const allowedProdiIds = isDosen ? scope.allowedProdiIds : undefined;
 
     const { searchParams } = new URL(request.url);
     const startDate = searchParams.get("startDate") || "";
@@ -349,14 +360,16 @@ export async function GET(request: NextRequest) {
     sheetKendala.getColumn(8).width = 22; // Status
     sheetKendala.getColumn(9).width = 28; // Catatan
 
+    sanitizeWorkbookCells(workbook);
     const buffer = await workbook.xlsx.writeBuffer();
     const prodiSuffix = singleProdi ? `_${singleProdi.kode}` : "";
     const jenisSuffix = activeJenis ? `_${jenisLabel}` : "";
-    const filename = isSesiMode
+    const rawFilename = isSesiMode
       ? `Laporan_Prodi${prodiSuffix}${jenisSuffix}_Sesi_${parsedSesi}.xlsx`
       : isAllTime
       ? `Laporan_Prodi${prodiSuffix}${jenisSuffix}_All_Time.xlsx`
       : `Laporan_Prodi${prodiSuffix}${jenisSuffix}_${startDate}_sd_${endDate}.xlsx`;
+    const filename = sanitizeContentDispositionFilename(rawFilename, "Laporan_Prodi.xlsx");
 
     return new NextResponse(buffer, {
       status: 200,
@@ -366,7 +379,9 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error("Excel export error:", error);
-    return NextResponse.json({ error: error.message || "Gagal membuat file Excel" }, { status: 500 });
+    return NextResponse.json(
+      { error: sanitizeActionError("export.prodi", error, "Gagal membuat file Excel") },
+      { status: 500 }
+    );
   }
 }

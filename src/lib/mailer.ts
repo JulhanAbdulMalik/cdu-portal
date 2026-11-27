@@ -5,6 +5,11 @@
 import nodemailer from "nodemailer";
 import fs from "fs";
 import path from "path";
+import {
+  escapeHtml,
+  sanitizeContentDispositionFilename,
+  sanitizeHeaderValue,
+} from "@/lib/security";
 
 export function getMailTransporter() {
   const host = process.env.SMTP_HOST || "smtp.gmail.com";
@@ -48,7 +53,24 @@ export async function sendRaporDosenEmail(payload: SendRaporEmailPayload) {
     process.env.EMAIL_FROM ||
     `Quality Assurance Unit - Nusa Putra University <${process.env.SMTP_USER}>`;
 
-  const subject = `Lembar Evaluasi & Rapor Mutu Tridharma Dosen - ${payload.dosenNama} - Semester ${payload.tahunAkademik} (${payload.periode})`;
+  const safeDosenNamaHeader = sanitizeHeaderValue(payload.dosenNama, 120);
+  const safeTahunHeader = sanitizeHeaderValue(payload.tahunAkademik, 32);
+  const safePeriodeHeader = sanitizeHeaderValue(payload.periode, 32);
+  const subject = `Lembar Evaluasi & Rapor Mutu Tridharma Dosen - ${safeDosenNamaHeader} - Semester ${safeTahunHeader} (${safePeriodeHeader})`;
+
+  const hDosenNama = escapeHtml(payload.dosenNama);
+  const hProdiNama = escapeHtml(payload.prodiNama);
+  const hTahunAkademik = escapeHtml(payload.tahunAkademik);
+  const hPeriode = escapeHtml(payload.periode);
+  const hKehadiranStr = escapeHtml(payload.kehadiranStr);
+  const hKontenStr = escapeHtml(payload.kontenStr);
+  const hKuesionerStr = escapeHtml(payload.kuesionerStr);
+  const hNilaiAkhirStr = escapeHtml(payload.nilaiAkhirStr);
+  const hPredikatStr = escapeHtml(payload.predikatStr);
+  const safePdfFilename = sanitizeContentDispositionFilename(
+    payload.pdfFilename || "Rapor_Dosen.pdf",
+    "Rapor_Dosen.pdf"
+  );
 
   // Cek ketersediaan file Logo Nusa Putra untuk CID inline attachment
   const logoPath = path.join(process.cwd(), "public", "images", "logo-nusa-putra.png");
@@ -199,7 +221,7 @@ export async function sendRaporDosenEmail(payload: SendRaporEmailPayload) {
           <td valign="middle" align="left" style="vertical-align: middle; text-align: left;">
             <div class="header-institution">NUSA PUTRA UNIVERSITY</div>
             <div class="header-title">LEMBAR EVALUASI &amp; RAPOR MUTU TRIDHARMA DOSEN</div>
-            <div class="header-subtitle">Semester ${payload.tahunAkademik} (${payload.periode}) &bull; Quality Assurance Unit (QAU)</div>
+            <div class="header-subtitle">Semester ${hTahunAkademik} (${hPeriode}) &bull; Quality Assurance Unit (QAU)</div>
           </td>
         </tr>
       </table>
@@ -207,10 +229,10 @@ export async function sendRaporDosenEmail(payload: SendRaporEmailPayload) {
 
     <!-- Isi Konten Email -->
     <div class="content-body">
-      <p style="margin-top: 0;">Kepada Yth.<br><strong style="font-size: 14px; color: #0f172a;">${payload.dosenNama}</strong><br><span style="color: #475569;">Program Studi ${payload.prodiNama}</span><br><span style="color: #475569;">Nusa Putra University</span></p>
+      <p style="margin-top: 0;">Kepada Yth.<br><strong style="font-size: 14px; color: #0f172a;">${hDosenNama}</strong><br><span style="color: #475569;">Program Studi ${hProdiNama}</span><br><span style="color: #475569;">Nusa Putra University</span></p>
 
       <p>Dengan hormat,</p>
-      <p>Bersama ini kami sampaikan hasil evaluasi kinerja pembelajaran dan pemenuhan tridharma perguruan tinggi Bapak/Ibu pada Semester <strong>${payload.tahunAkademik} (${payload.periode})</strong> yang telah diterbitkan secara resmi oleh Quality Assurance Unit (QAU).</p>
+      <p>Bersama ini kami sampaikan hasil evaluasi kinerja pembelajaran dan pemenuhan tridharma perguruan tinggi Bapak/Ibu pada Semester <strong>${hTahunAkademik} (${hPeriode})</strong> yang telah diterbitkan secara resmi oleh Quality Assurance Unit (QAU).</p>
 
       <!-- Ringkasan Kinerja Mini -->
       <div class="summary-card">
@@ -218,23 +240,23 @@ export async function sendRaporDosenEmail(payload: SendRaporEmailPayload) {
         <table class="table-info">
           <tr>
             <td class="label">Kehadiran Mengajar</td>
-            <td class="value">${payload.kehadiranStr}</td>
+            <td class="value">${hKehadiranStr}</td>
           </tr>
           <tr>
             <td class="label">Kelengkapan Konten LMS (3P)</td>
-            <td class="value">${payload.kontenStr}</td>
+            <td class="value">${hKontenStr}</td>
           </tr>
           <tr>
             <td class="label">Evaluasi Kuesioner Mahasiswa</td>
-            <td class="value">${payload.kuesionerStr}</td>
+            <td class="value">${hKuesionerStr}</td>
           </tr>
           <tr>
             <td class="label">Nilai Akhir Evaluasi</td>
-            <td class="value"><span class="badge badge-cdu">${payload.nilaiAkhirStr} / 5.00</span></td>
+            <td class="value"><span class="badge badge-cdu">${hNilaiAkhirStr} / 5.00</span></td>
           </tr>
           <tr>
             <td class="label">Predikat Mutu</td>
-            <td class="value"><span class="badge badge-success">${payload.predikatStr}</span></td>
+            <td class="value"><span class="badge badge-success">${hPredikatStr}</span></td>
           </tr>
         </table>
       </div>
@@ -258,7 +280,7 @@ export async function sendRaporDosenEmail(payload: SendRaporEmailPayload) {
 
   const attachments: any[] = [
     {
-      filename: payload.pdfFilename,
+      filename: safePdfFilename,
       content: payload.pdfBuffer,
       contentType: "application/pdf",
     },

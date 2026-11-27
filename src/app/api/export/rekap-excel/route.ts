@@ -6,20 +6,21 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getRekapLaporan } from "@/actions/laporan";
 import { formatPct, formatSesiRange } from "@/lib/utils";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession, resolveScopedProdiFilter } from "@/lib/action-auth";
+import { sanitizeWorkbookCells } from "@/lib/excel-export-utils";
+import {
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+} from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getVerifiedSession();
+    if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    const userRole = (session.user as any).role;
-    const userProdiIds = ((session.user as any).prodiIds as string[]) || [];
-    const isDosen = userRole === "DOSEN";
 
     const { searchParams } = new URL(request.url);
     const semesterId = searchParams.get("semesterId") || undefined;
@@ -30,17 +31,17 @@ export async function GET(request: NextRequest) {
     const searchQuery = (searchParams.get("q") || searchParams.get("search") || "").trim().toLowerCase();
     const sortBy = searchParams.get("sort") || "PRODI_ASC";
 
-    let targetProdiId = prodiId;
-    let allowedProdiIds: string[] | undefined = undefined;
-
-    if (isDosen) {
-      allowedProdiIds = userProdiIds;
-      if (prodiId && prodiId !== "ALL" && userProdiIds.includes(prodiId)) {
-        targetProdiId = prodiId;
-      } else {
-        targetProdiId = userProdiIds[0];
-      }
+    const scope = resolveScopedProdiFilter(session, prodiId);
+    if (scope.isDosen && scope.emptyScope) {
+      return NextResponse.json(
+        { error: "Forbidden. Program Studi di luar hak akses Anda." },
+        { status: 403 }
+      );
     }
+
+    const isDosen = scope.isDosen;
+    const targetProdiId = isDosen ? scope.effectiveProdiId ?? scope.allowedProdiIds?.[0] : prodiId;
+    const allowedProdiIds = isDosen ? scope.allowedProdiIds : undefined;
 
     const res = await getRekapLaporan(semesterId, targetProdiId, allowedProdiIds);
     if (!res.success || !res.data) {
@@ -763,24 +764,31 @@ export async function GET(request: NextRequest) {
     logWorksheet.getColumn(10).width = 30; // Alasan / Catatan CDU
     logWorksheet.getColumn(11).width = 20; // Status Kehadiran Sesi
 
-    // Return as downloadable Excel file
+    // Return as downloadable Excel file (sanitasi formula & filename)
+    sanitizeWorkbookCells(workbook);
     const buffer = await workbook.xlsx.writeBuffer();
     const prodiSuffix = selectedProdiObj ? `_${selectedProdiObj.kode}` : "";
     const hariSuffix = filterHari !== "ALL" ? `_${filterHari}` : "";
     const modeSuffix = filterMode !== "ALL" ? `_${filterMode}` : "";
+    const filename = sanitizeContentDispositionFilename(
+      `Rekap_Monitoring_3Pilar_CDU${prodiSuffix}${hariSuffix}${modeSuffix}_${
+        currentSem ? currentSem.tahunAkademik.replace("/", "-") : "2025-2026"
+      }.xlsx`,
+      "Rekap_Monitoring_3Pilar_CDU.xlsx"
+    );
 
     return new NextResponse(buffer, {
       status: 200,
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="Rekap_Monitoring_3Pilar_CDU${prodiSuffix}${hariSuffix}${modeSuffix}_${
-          currentSem ? currentSem.tahunAkademik.replace("/", "-") : "2025-2026"
-        }.xlsx"`,
+        "Content-Disposition": `attachment; filename="${filename}"`,
       },
     });
   } catch (error: any) {
-    console.error("Excel export error:", error);
-    return NextResponse.json({ error: error.message || "Gagal membuat file Excel" }, { status: 500 });
+    return NextResponse.json(
+      { error: sanitizeActionError("export.rekap", error, "Gagal membuat file Excel") },
+      { status: 500 }
+    );
   }
 }
 

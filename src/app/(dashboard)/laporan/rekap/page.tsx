@@ -2,7 +2,8 @@
 // Master Rekapitulasi Sesi Page
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getRekapLaporan } from "@/actions/laporan";
 import RekapClient from "./RekapClient";
 
@@ -18,22 +19,24 @@ interface RekapPageProps {
 }
 
 export default async function RekapPage({ searchParams }: RekapPageProps) {
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  const userRole = session.user.role;
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
 
   const resolvedSearchParams = await searchParams;
   const targetProdiId = isDosen
     ? (resolvedSearchParams.prodiId && userProdiIds.includes(resolvedSearchParams.prodiId)
         ? resolvedSearchParams.prodiId
-        : userProdiIds[0])
+        : userProdiIds[0] ?? "__EMPTY__")
     : resolvedSearchParams.prodiId;
 
   const res = await getRekapLaporan(
     resolvedSearchParams.semesterId,
-    targetProdiId,
-    isDosen ? userProdiIds : undefined
+    targetProdiId
   );
 
   const data = res.success

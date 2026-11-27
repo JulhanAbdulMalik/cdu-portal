@@ -4,8 +4,9 @@
 
 import { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeft, AlertCircle } from "lucide-react";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getBatchRaporDosenDetails } from "@/actions/rapor";
 import PrintBatchClient from "./PrintBatchClient";
 
@@ -25,6 +26,11 @@ interface PrintBatchPageProps {
 }
 
 export default async function PrintBatchPage({ searchParams }: PrintBatchPageProps) {
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+
   const { ids, semesterId } = await searchParams;
 
   if (!ids) {
@@ -53,10 +59,9 @@ export default async function PrintBatchPage({ searchParams }: PrintBatchPagePro
     .map((id) => id.trim())
     .filter(Boolean);
 
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
+  const userRole = session.user.role;
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
 
   const res = await getBatchRaporDosenDetails(dosenIds, semesterId);
 

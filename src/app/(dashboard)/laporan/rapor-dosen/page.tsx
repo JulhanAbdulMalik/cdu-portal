@@ -2,7 +2,8 @@
 // Halaman Utama Laporan & Rapor Tridharma Dosen (QAU / SPMI)
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getRaporDosenList } from "@/actions/rapor";
 import RaporDosenClient from "./RaporDosenClient";
 
@@ -24,17 +25,20 @@ interface RaporDosenPageProps {
 }
 
 export default async function RaporDosenPage({ searchParams }: RaporDosenPageProps) {
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  const userRole = session.user.role;
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
 
   const resolvedSearchParams = await searchParams;
 
   const targetProdiId = isDosen
     ? (resolvedSearchParams.prodiId && userProdiIds.includes(resolvedSearchParams.prodiId)
         ? resolvedSearchParams.prodiId
-        : userProdiIds[0])
+        : userProdiIds[0] ?? "__EMPTY__")
     : resolvedSearchParams.prodiId;
 
   const res = await getRaporDosenList({

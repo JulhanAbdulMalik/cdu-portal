@@ -7,6 +7,7 @@ import { useState, useEffect, Suspense } from "react";
 import { signIn } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
+import { sanitizeRedirectPath } from "@/lib/security";
 import {
   GraduationCap,
   Eye,
@@ -59,10 +60,7 @@ const SLIDES: SlideData[] = [
 function LoginForm() {
   const searchParams = useSearchParams();
   const rawCallback = searchParams.get("callbackUrl");
-  const callbackUrl =
-    !rawCallback || rawCallback === "/login" || rawCallback.startsWith("/login")
-      ? "/"
-      : rawCallback;
+  const callbackUrl = sanitizeRedirectPath(rawCallback, "/");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

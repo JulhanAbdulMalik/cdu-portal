@@ -3,42 +3,41 @@
 // Server Actions untuk Kelola Akun Pengguna (Khusus Role SUPER_ADMIN)
 
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { requireSuperAdmin } from "@/lib/action-auth";
+import { sanitizeActionError } from "@/lib/security";
 import { revalidatePath } from "next/cache";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { Role } from "@prisma/client";
 
+const BCRYPT_COST = 12;
+
+const strongPasswordSchema = z
+  .string()
+  .min(8, "Password minimal 8 karakter")
+  .max(72, "Password maksimal 72 karakter")
+  .refine(
+    (val) => /[A-Za-z]/.test(val) && /[0-9]/.test(val),
+    "Password harus mengandung kombinasi huruf dan angka"
+  );
+
 // Skema validasi pengguna baru
 const createUserSchema = z.object({
-  name: z.string().min(2, "Nama minimal 2 karakter"),
-  email: z.string().email("Format email tidak valid"),
-  password: z.string().min(6, "Password minimal 6 karakter"),
+  name: z.string().trim().min(2, "Nama minimal 2 karakter").max(120),
+  email: z.string().trim().email("Format email tidak valid").max(160),
+  password: strongPasswordSchema,
   role: z.enum(["SUPER_ADMIN", "ADMIN", "DOSEN"]),
-  prodiIds: z.array(z.string()).optional(),
+  prodiIds: z.array(z.string().min(1).max(64)).max(100).optional(),
 });
 
 // Skema validasi pembaruan pengguna
 const updateUserSchema = z.object({
-  name: z.string().min(2, "Nama minimal 2 karakter"),
-  email: z.string().email("Format email tidak valid"),
+  name: z.string().trim().min(2, "Nama minimal 2 karakter").max(120),
+  email: z.string().trim().email("Format email tidak valid").max(160),
   role: z.enum(["SUPER_ADMIN", "ADMIN", "DOSEN"]),
-  password: z.string().optional(),
-  prodiIds: z.array(z.string()).optional(),
+  password: z.string().max(72).optional(),
+  prodiIds: z.array(z.string().min(1).max(64)).max(100).optional(),
 });
-
-// Helper untuk memeriksa otorisasi Super Admin
-async function requireSuperAdmin() {
-  const session = await auth();
-  if (!session?.user) {
-    throw new Error("Sesi login tidak valid. Silakan masuk terlebih dahulu.");
-  }
-  const role = (session.user as any)?.role;
-  if (role !== "SUPER_ADMIN") {
-    throw new Error("Akses ditolak. Fitur ini hanya dapat diakses oleh Super Admin.");
-  }
-  return session;
-}
 
 export async function getUserList() {
   try {
@@ -71,7 +70,10 @@ export async function getUserList() {
 
     return { success: true, data: users };
   } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat daftar pengguna" };
+    return {
+      success: false,
+      error: sanitizeActionError("user.getUserList", error, "Gagal memuat daftar pengguna"),
+    };
   }
 }
 
@@ -97,8 +99,8 @@ export async function createUser(formData: {
       return { success: false, error: `Email "${email}" sudah terdaftar di sistem` };
     }
 
-    // Hash password
-    const hashedPassword = await bcrypt.hash(parsed.password, 10);
+    // Hash password dengan bcrypt cost 12
+    const hashedPassword = await bcrypt.hash(parsed.password, BCRYPT_COST);
 
     const newUser = await prisma.user.create({
       data: {
@@ -132,7 +134,10 @@ export async function createUser(formData: {
         error: error.issues[0]?.message || "Validasi data akun gagal",
       };
     }
-    return { success: false, error: error.message || "Gagal membuat akun baru" };
+    return {
+      success: false,
+      error: sanitizeActionError("user.createUser", error, "Gagal membuat akun baru"),
+    };
   }
 }
 
@@ -147,10 +152,18 @@ export async function updateUser(
   }
 ) {
   try {
-    await requireSuperAdmin();
+    const session = await requireSuperAdmin();
 
     const parsed = updateUserSchema.parse(formData);
     const email = parsed.email.trim().toLowerCase();
+
+    // Cegah Super Admin menurunkan hak akses akunnya sendiri
+    if (id === session.user.id && parsed.role !== "SUPER_ADMIN") {
+      return {
+        success: false,
+        error: "Anda tidak dapat menurunkan role akun Super Admin Anda sendiri",
+      };
+    }
 
     const targetUser = await prisma.user.findUnique({ where: { id } });
     if (!targetUser) {
@@ -170,16 +183,20 @@ export async function updateUser(
       email,
       role: parsed.role as Role,
       prodis: {
-        set: (parsed.prodiIds || []).map((id) => ({ id })),
+        set: (parsed.prodiIds || []).map((prodiId) => ({ id: prodiId })),
       },
     };
 
     // Jika password baru diberikan dan tidak kosong
     if (parsed.password && parsed.password.trim().length > 0) {
-      if (parsed.password.trim().length < 6) {
-        return { success: false, error: "Password baru minimal 6 karakter" };
+      const pwdParsed = strongPasswordSchema.safeParse(parsed.password.trim());
+      if (!pwdParsed.success) {
+        return {
+          success: false,
+          error: pwdParsed.error.issues[0]?.message || "Format password baru tidak valid",
+        };
       }
-      updateData.password = await bcrypt.hash(parsed.password.trim(), 10);
+      updateData.password = await bcrypt.hash(pwdParsed.data, BCRYPT_COST);
     }
 
     const updated = await prisma.user.update({
@@ -206,7 +223,10 @@ export async function updateUser(
         error: error.issues[0]?.message || "Validasi pembaruan akun gagal",
       };
     }
-    return { success: false, error: error.message || "Gagal memperbarui akun pengguna" };
+    return {
+      success: false,
+      error: sanitizeActionError("user.updateUser", error, "Gagal memperbarui akun pengguna"),
+    };
   }
 }
 
@@ -234,6 +254,9 @@ export async function deleteUser(id: string) {
     revalidatePath("/kelola-akun");
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message || "Gagal menghapus akun pengguna" };
+    return {
+      success: false,
+      error: sanitizeActionError("user.deleteUser", error, "Gagal menghapus akun pengguna"),
+    };
   }
 }

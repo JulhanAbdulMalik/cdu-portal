@@ -3,9 +3,10 @@
 
 import { Metadata } from "next";
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { getMonitoringFilterOptions, getMonitoringKelasPaginated, MonitoringSortKey } from "@/actions/monitoring";
 import MonitoringListClient from "./MonitoringListClient";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
 
 export const metadata: Metadata = {
   title: "Daftar Kelas Monitoring Perkuliahan",
@@ -28,22 +29,19 @@ interface MonitoringPageProps {
 }
 
 export default async function MonitoringPage({ searchParams }: MonitoringPageProps) {
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
+    redirect("/");
+  }
+
   const resolvedSearchParams = await searchParams;
 
-  // Cek otentikasi untuk isolasi data Program Studi (Role DOSEN / Kaprodi)
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
-  const allowedProdiIds = isDosen ? userProdiIds : undefined;
-
-  // Jika role DOSEN dan prodiId di searchParams tidak diizinkan, gunakan default prodi pertama miliknya
-  let effectiveProdiId = resolvedSearchParams.prodiId;
-  if (isDosen && allowedProdiIds && allowedProdiIds.length > 0) {
-    if (!effectiveProdiId || !allowedProdiIds.includes(effectiveProdiId)) {
-      effectiveProdiId = allowedProdiIds[0];
-    }
-  }
+  const isDosen = false;
+  const allowedProdiIds: string[] | undefined = undefined;
+  const effectiveProdiId = resolvedSearchParams.prodiId;
 
   const pageNum = parseInt(resolvedSearchParams.page || "1", 10) || 1;
   const pageSizeNum = parseInt(resolvedSearchParams.pageSize || "20", 10) || 20;

@@ -2,21 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getLaporanFakultas, FakultasReportItem } from "@/actions/laporan";
 import { formatTanggalRange, formatPct } from "@/lib/utils";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
+import { sanitizeWorkbookCells } from "@/lib/excel-export-utils";
+import {
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+} from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getVerifiedSession();
+    if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
+      return NextResponse.json(
+        { error: "Forbidden. Laporan Fakultas khusus Administrator / Super Admin." },
+        { status: 403 }
+      );
+    }
 
-    const userRole = (session.user as any).role;
-    const userProdiIds = ((session.user as any).prodiIds as string[]) || [];
-    const isDosen = userRole === "DOSEN";
-    const allowedProdiIds = isDosen ? userProdiIds : undefined;
+    const allowedProdiIds: string[] | undefined = undefined;
 
     const { searchParams } = new URL(request.url);
     const startDate = searchParams.get("startDate") || "";
@@ -781,15 +789,17 @@ export async function GET(request: NextRequest) {
     sheetKendala.getColumn(9).width = 22; // Status
     sheetKendala.getColumn(10).width = 28; // Catatan
 
+    sanitizeWorkbookCells(workbook);
     const buffer = await workbook.xlsx.writeBuffer();
     const jenisSuffix = activeJenis ? `_${jenisLabel}` : "";
     const statusSuffix = statusParam && statusParam !== "ALL" ? `_${statusParam}` : "";
     const searchSuffix = searchParam ? `_${searchParam.replace(/[^a-zA-Z0-9]/g, "_")}` : "";
-    const filename = isSesiMode
+    const rawFilename = isSesiMode
       ? `Laporan_Fakultas${jenisSuffix}${statusSuffix}${searchSuffix}_Sesi_${parsedSesi}.xlsx`
       : isAllTime
       ? `Laporan_Fakultas${jenisSuffix}${statusSuffix}${searchSuffix}_All_Time.xlsx`
       : `Laporan_Fakultas${jenisSuffix}${statusSuffix}${searchSuffix}_${startDate}_sd_${endDate}.xlsx`;
+    const filename = sanitizeContentDispositionFilename(rawFilename, "Laporan_Fakultas.xlsx");
 
     return new NextResponse(buffer, {
       status: 200,
@@ -800,9 +810,8 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error("Fakultas Excel export error:", error);
     return NextResponse.json(
-      { error: error.message || "Gagal membuat file Excel laporan fakultas" },
+      { error: sanitizeActionError("export.fakultas", error, "Gagal membuat file Excel laporan fakultas") },
       { status: 500 }
     );
   }

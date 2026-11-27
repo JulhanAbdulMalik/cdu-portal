@@ -33,7 +33,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { checkIntegrasiAuth, jsonError } from "@/lib/integrasi-auth";
 import { KOMPONEN_KONTEN } from "@/lib/edlink-mapper";
-import { invalidateLaporanCache } from "@/actions/laporan";
+import { clearLaporanMemoryCache } from "@/lib/cache-store";
 import type { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -222,7 +222,7 @@ export async function POST(req: NextRequest) {
       } catch {
         /* revalidate opsional */
       }
-      await invalidateLaporanCache();
+      await clearLaporanMemoryCache();
     }
   }
 

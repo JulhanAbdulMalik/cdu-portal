@@ -29,7 +29,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { checkIntegrasiAuth, jsonError } from "@/lib/integrasi-auth";
 import { EdlinkSection, KOMPONEN_KONTEN, mapEdlinkSection } from "@/lib/edlink-mapper";
-import { invalidateLaporanCache } from "@/actions/laporan";
+import { clearLaporanMemoryCache } from "@/lib/cache-store";
 import type { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -59,17 +59,28 @@ export async function POST(req: NextRequest) {
 
   if (sections.length === 0 || sections.length > 40) return jsonError("sections wajib diisi (1–40)");
 
+  const parsedGroupId =
+    body?.edlinkGroupId !== undefined && body?.edlinkGroupId !== null
+      ? Number(body.edlinkGroupId)
+      : undefined;
+  if (
+    parsedGroupId !== undefined &&
+    (!Number.isInteger(parsedGroupId) || parsedGroupId <= 0)
+  ) {
+    return jsonError("edlinkGroupId harus berupa bilangan bulat positif");
+  }
+
   const kelas = body?.kelasId
     ? await prisma.kelas.findUnique({ where: { id: String(body.kelasId) }, include: { monitoringSesi: true } })
-    : body?.edlinkGroupId
+    : parsedGroupId !== undefined
       ? await prisma.kelas.findUnique({
-          where: { edlinkGroupId: Number(body.edlinkGroupId) },
+          where: { edlinkGroupId: parsedGroupId },
           include: { monitoringSesi: true },
         })
       : null;
   if (!kelas) return jsonError("Kelas tidak ditemukan (kirim kelasId atau edlinkGroupId yang sudah dipetakan)", 404);
 
-  if (body?.edlinkGroupId && kelas.edlinkGroupId && Number(body.edlinkGroupId) !== kelas.edlinkGroupId) {
+  if (parsedGroupId !== undefined && kelas.edlinkGroupId && parsedGroupId !== kelas.edlinkGroupId) {
     return jsonError("edlinkGroupId tidak cocok dengan kelas", 409);
   }
   const salahGrup = sections.find((s) => s.groupId && kelas.edlinkGroupId && Number(s.groupId) !== kelas.edlinkGroupId);
@@ -154,7 +165,7 @@ export async function POST(req: NextRequest) {
       } catch {
         /* revalidate opsional */
       }
-      await invalidateLaporanCache();
+      await clearLaporanMemoryCache();
     }
   }
 

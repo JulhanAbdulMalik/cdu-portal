@@ -2,8 +2,9 @@
 // Focused 16-Session 3-Pillar Monitoring Grid Page for a Specific Class
 
 import { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getMonitoringKelasDetail, getFilteredSequentialKelasList } from "@/actions/monitoring";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { prisma } from "@/lib/prisma";
 import MonitoringGridClient from "../MonitoringGridClient";
 
@@ -25,6 +26,14 @@ interface MonitoringDetailPageProps {
 export async function generateMetadata({
   params,
 }: MonitoringDetailPageProps): Promise<Metadata> {
+  const session = await getVerifiedSession();
+  if (
+    !session ||
+    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
+  ) {
+    return { title: "Grid Monitoring 16 Sesi" };
+  }
+
   const resolvedParams = await params;
   const kelas = await prisma.kelas.findUnique({
     where: { id: resolvedParams.kelasId },
@@ -45,6 +54,14 @@ export default async function MonitoringDetailPage({
   params,
   searchParams,
 }: MonitoringDetailPageProps) {
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
+    redirect("/");
+  }
+
   const [resolvedParams, resolvedSearchParams] = await Promise.all([
     params,
     searchParams ? searchParams : Promise.resolve({} as any),

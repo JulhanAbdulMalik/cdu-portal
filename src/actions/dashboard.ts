@@ -5,6 +5,16 @@
 
 import { prisma } from "@/lib/prisma";
 import {
+  requireAuth,
+  requireAdminOrSuper,
+  resolveScopedProdiFilter,
+} from "@/lib/action-auth";
+import {
+  dashboardCacheStore,
+  inFlightDashboardRequests,
+  clearDashboardMemoryCache,
+} from "@/lib/cache-store";
+import {
   roundPct,
   getCurrentActiveSessionNumber,
   DEFAULT_SEMESTER_START_DATE,
@@ -19,17 +29,11 @@ import type {
 // ─────────────────────────────────────────────────────────────────────────────
 // SINGLE-FLIGHT IN-MEMORY CACHE
 // ─────────────────────────────────────────────────────────────────────────────
-interface CacheEntry<T> {
-  data: T;
-  timestamp: number;
-}
-
 const DASHBOARD_CACHE_TTL_MS = 60 * 1000; // 60 detik
-const dashboardCacheStore = new Map<string, CacheEntry<any>>();
-const inFlightDashboardRequests = new Map<string, Promise<any>>();
 
 export async function invalidateDashboardCache(): Promise<void> {
-  dashboardCacheStore.clear();
+  await requireAdminOrSuper();
+  clearDashboardMemoryCache();
 }
 
 export interface DashboardClassItem {
@@ -87,19 +91,75 @@ export async function getDashboardData(params?: {
   isDosen?: boolean;
   userProdiIds?: string[];
 }): Promise<DashboardDataResult> {
-  const isDosen = Boolean(params?.isDosen);
-  const rawProdiIds = params?.userProdiIds;
-  const userProdiIds = (
-    Array.isArray(rawProdiIds)
-      ? rawProdiIds
-      : typeof rawProdiIds === "string"
-        ? (rawProdiIds as string).split(",")
-        : []
-  )
-    .map((id) => (typeof id === "string" ? id.trim() : ""))
-    .filter((id) => id.length > 0 && id !== "ALL");
-
+  // Validasi sesi & scope prodi murni dari database server (abaikan klaim parameter dari client)
+  const session = await requireAuth();
+  const scope = resolveScopedProdiFilter(session);
+  const isDosen = scope.isDosen;
+  const userProdiIds = scope.allowedProdiIds ?? [];
   const hasProdiFilter = isDosen && userProdiIds.length > 0;
+
+  const emptyDashboard = (
+    activeSemester: DashboardDataResult["activeSemester"] = null,
+    currentActiveSesi = 1,
+    totalDosen = 0,
+    totalProdi = 0
+  ): DashboardDataResult => ({
+    activeSemester,
+    currentActiveSesi,
+    totalKelas: 0,
+    totalProdi,
+    totalDosen,
+    kelasOffline: 0,
+    kelasOnline: 0,
+    kelasBimbingan: 0,
+    kelasPerluPerhatianCount: 0,
+    totalAlpha: 0,
+    totalHadir: 0,
+    totalSesiTerlaksana: 0,
+    targetSesiBerjalan: 0,
+    totalSesiBerjalan: 0,
+    totalJadwalSesi: 0,
+    totalKelasNonBimbingan: 0,
+    avgKehadiranBerjalan: 0,
+    avgKontenBerjalan: 0,
+    persenProgresMonitoringBerjalan: 0,
+    belumDimonitorSesiBerjalan: 0,
+    avgKehadiranSemester: 0,
+    avgKontenSemester: 0,
+    persenProgresMonitoringSemester: 0,
+    belumDimonitorSemester: 0,
+    trendData: [],
+    trendDataByMode: { ALL: [], OFFLINE: [], ONLINE: [], BIMBINGAN: [] },
+    donutData: [],
+    distributionByMode: {
+      ALL: { data: [], totalSesi: 0, totalKelas: 0 },
+      OFFLINE: { data: [], totalSesi: 0, totalKelas: 0 },
+      ONLINE: { data: [], totalSesi: 0, totalKelas: 0 },
+      BIMBINGAN: { data: [], totalSesi: 0, totalKelas: 0 },
+    },
+    recentClassesList: [],
+  });
+
+  // Fail-closed: DOSEN yang tidak memiliki prodi binaan tidak boleh melihat data prodi lain
+  if (scope.emptyScope) {
+    const allSemesters = await prisma.semester.findMany({
+      orderBy: [{ tahunAkademik: "desc" }, { periode: "asc" }],
+      include: { hariLibur: true },
+    });
+    const activeSemester =
+      allSemesters.find((s) => (params?.semesterId ? s.id === params.semesterId : s.aktif)) ||
+      allSemesters[0] ||
+      null;
+    const currentActiveSesi = activeSemester
+      ? getCurrentActiveSessionNumber(
+          activeSemester.tanggalMulai
+            ? activeSemester.tanggalMulai.toISOString().split("T")[0]
+            : DEFAULT_SEMESTER_START_DATE,
+          activeSemester.hariLibur
+        )
+      : 1;
+    return emptyDashboard(activeSemester, currentActiveSesi, 0, 0);
+  }
 
   const [allSemesters, dosenCount, prodiCount] = await Promise.all([
     prisma.semester.findMany({
@@ -120,42 +180,7 @@ export async function getDashboardData(params?: {
     null;
 
   if (!activeSemester) {
-    return {
-      activeSemester: null,
-      currentActiveSesi: 1,
-      totalKelas: 0,
-      totalProdi: 0,
-      totalDosen: 0,
-      kelasOffline: 0,
-      kelasOnline: 0,
-      kelasBimbingan: 0,
-      kelasPerluPerhatianCount: 0,
-      totalAlpha: 0,
-      totalHadir: 0,
-      totalSesiTerlaksana: 0,
-      targetSesiBerjalan: 0,
-      totalSesiBerjalan: 0,
-      totalJadwalSesi: 0,
-      totalKelasNonBimbingan: 0,
-      avgKehadiranBerjalan: 0,
-      avgKontenBerjalan: 0,
-      persenProgresMonitoringBerjalan: 0,
-      belumDimonitorSesiBerjalan: 0,
-      avgKehadiranSemester: 0,
-      avgKontenSemester: 0,
-      persenProgresMonitoringSemester: 0,
-      belumDimonitorSemester: 0,
-      trendData: [],
-      trendDataByMode: { ALL: [], OFFLINE: [], ONLINE: [], BIMBINGAN: [] },
-      donutData: [],
-      distributionByMode: {
-        ALL: { data: [], totalSesi: 0, totalKelas: 0 },
-        OFFLINE: { data: [], totalSesi: 0, totalKelas: 0 },
-        ONLINE: { data: [], totalSesi: 0, totalKelas: 0 },
-        BIMBINGAN: { data: [], totalSesi: 0, totalKelas: 0 },
-      },
-      recentClassesList: [],
-    };
+    return emptyDashboard(null, 1, 0, 0);
   }
 
   const semId = activeSemester.id;
@@ -165,7 +190,7 @@ export async function getDashboardData(params?: {
   // 1. Cek memory cache
   const cached = dashboardCacheStore.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < DASHBOARD_CACHE_TTL_MS) {
-    return cached.data;
+    return cached.data as DashboardDataResult;
   }
 
   // 2. Cek in-flight request (Single-Flight Pattern / Promise Coalescing)

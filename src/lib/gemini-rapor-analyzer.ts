@@ -134,10 +134,14 @@ FORMAT KELUARAN WAJIB JSON VALID (tanpa markdown backtick):
 
   for (const currentModel of candidateModels) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${apiKey}`;
+      const safeModel = encodeURIComponent(currentModel);
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`;
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         signal: AbortSignal.timeout(15000),
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
@@ -197,9 +201,12 @@ FORMAT KELUARAN WAJIB JSON VALID (tanpa markdown backtick):
 
     const sentimen = parsedData.analisisSentimen || {};
     const total = cleanComments.length;
-    const pos = Number(sentimen.positifCount) || 0;
-    const net = Number(sentimen.netralCount) || 0;
-    const neg = Number(sentimen.negatifCount) || 0;
+    const rawPos = Math.max(0, Math.min(total, Math.round(Number(sentimen.positifCount) || 0)));
+    const rawNet = Math.max(0, Math.min(total, Math.round(Number(sentimen.netralCount) || 0)));
+    const rawNeg = Math.max(0, Math.min(total, Math.round(Number(sentimen.negatifCount) || 0)));
+    const pos = rawPos;
+    const net = Math.min(rawNet, Math.max(0, total - pos));
+    const neg = Math.min(rawNeg, Math.max(0, total - pos - net));
 
     const positifPct = total > 0 ? Math.round((pos / total) * 1000) / 10 : 0;
     const netralPct = total > 0 ? Math.round((net / total) * 1000) / 10 : 0;

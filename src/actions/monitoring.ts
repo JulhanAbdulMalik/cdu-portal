@@ -3,6 +3,12 @@
 // Server Actions untuk Grid Monitoring 16 Sesi & Import Excel Edlink
 
 import { prisma } from "@/lib/prisma";
+import type {
+  Kehadiran,
+  ModePembelajaran,
+  Prisma,
+  StatusPengajar,
+} from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { parseEdlinkExcel, ParsedSesiData } from "@/lib/excel-parser";
 import {
@@ -16,7 +22,12 @@ import {
   getCurrentActiveSessionNumber,
   DEFAULT_SEMESTER_START_DATE,
 } from "@/lib/utils";
-import { auth } from "@/lib/auth";
+import { requireAdminOrSuper } from "@/lib/action-auth";
+import {
+  monitoringFilterCacheStore,
+  sequentialCacheStore,
+} from "@/lib/cache-store";
+import { sanitizeActionError } from "@/lib/security";
 // PERF: invalidateLaporanCache tidak dipanggil dari aksi monitoring.
 // Cache laporan dibiarkan kedaluwarsa secara alami (TTL 30 detik).
 // Memanggil invalidateLaporanCache() setiap klik Simpan memaksa server
@@ -24,6 +35,8 @@ import { auth } from "@/lib/auth";
 
 export async function getMonitoringKelasList(semesterId?: string, prodiId?: string) {
   try {
+    await requireAdminOrSuper();
+
     // Optimasi Waterfall: Ambil allSemesters & allProdi secara paralel
     const [allSemesters, allProdi] = await Promise.all([
       prisma.semester.findMany({
@@ -123,13 +136,18 @@ export async function getMonitoringKelasList(semesterId?: string, prodiId?: stri
         activeSemesterId: activeSemester?.id || allSemesters[0]?.id,
       },
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat data monitoring kelas" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.getMonitoringKelasList", error, "Gagal memuat data monitoring kelas"),
+    };
   }
 }
 
 export async function getSimpleKelasList(semesterId?: string, prodiId?: string) {
   try {
+    await requireAdminOrSuper();
+
     let targetSemesterId = semesterId;
     if (!targetSemesterId) {
       const activeSem = await prisma.semester.findFirst({
@@ -177,9 +195,20 @@ export async function getSimpleKelasList(semesterId?: string, prodiId?: string) 
       success: true,
       data: kelasList,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat daftar kelas" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.getSimpleKelasList", error, "Gagal memuat daftar kelas"),
+    };
   }
+}
+
+export interface MonitoringHariLiburItem {
+  id: string;
+  nama: string;
+  tanggalMulai: Date | string;
+  tanggalSelesai: Date | string;
+  keterangan?: string | null;
 }
 
 export interface MonitoringFilterOptions {
@@ -189,7 +218,7 @@ export interface MonitoringFilterOptions {
     periode: string;
     aktif: boolean;
     tanggalMulai?: Date | string | null;
-    hariLibur?: any[];
+    hariLibur?: MonitoringHariLiburItem[];
   }>;
   prodiList: Array<{
     id: string;
@@ -199,33 +228,24 @@ export interface MonitoringFilterOptions {
   activeSemesterId: string;
 }
 
-const filterOptionsCacheStore = new Map<string, { data: any; timestamp: number }>();
 const FILTER_OPTIONS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 menit
 
 export async function invalidateMonitoringFilterOptionsCache() {
-  filterOptionsCacheStore.clear();
+  await requireAdminOrSuper();
+  monitoringFilterCacheStore.clear();
 }
 
-export async function getMonitoringFilterOptions(allowedProdiIds?: string[]) {
+export async function getMonitoringFilterOptions(
+  _callerAllowedProdiIds?: string[]
+): Promise<{ success: boolean; data?: MonitoringFilterOptions; error?: string }> {
   try {
-    let effectiveAllowedProdiIds = allowedProdiIds;
-    if (!effectiveAllowedProdiIds) {
-      try {
-        const session = await auth();
-        const userRole = (session?.user as any)?.role;
-        const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-        if (userRole === "DOSEN") {
-          effectiveAllowedProdiIds = userProdiIds;
-        }
-      } catch {
-        // non-blocking
-      }
-    }
+    void _callerAllowedProdiIds;
+    await requireAdminOrSuper();
 
-    const cacheKey = effectiveAllowedProdiIds ? effectiveAllowedProdiIds.slice().sort().join(",") : "ALL";
-    const cached = filterOptionsCacheStore.get(cacheKey);
+    const cacheKey = "ALL";
+    const cached = monitoringFilterCacheStore.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < FILTER_OPTIONS_CACHE_TTL_MS) {
-      return { success: true, data: cached.data };
+      return { success: true, data: cached.data as MonitoringFilterOptions };
     }
 
     const [allSemesters, allProdi] = await Promise.all([
@@ -240,7 +260,6 @@ export async function getMonitoringFilterOptions(allowedProdiIds?: string[]) {
       prisma.prodi.findMany({
         where: {
           isActive: true,
-          ...(effectiveAllowedProdiIds && effectiveAllowedProdiIds.length > 0 ? { id: { in: effectiveAllowedProdiIds } } : {}),
         },
         orderBy: { nama: "asc" },
       }),
@@ -248,20 +267,23 @@ export async function getMonitoringFilterOptions(allowedProdiIds?: string[]) {
 
     const activeSemester = allSemesters.find((s) => s.aktif) || allSemesters[0];
 
-    const resultData = {
+    const resultData: MonitoringFilterOptions = {
       semesters: allSemesters,
       prodiList: allProdi,
       activeSemesterId: activeSemester?.id || allSemesters[0]?.id || "",
     };
 
-    filterOptionsCacheStore.set(cacheKey, { data: resultData, timestamp: Date.now() });
+    monitoringFilterCacheStore.set(cacheKey, { data: resultData, timestamp: Date.now() });
 
     return {
       success: true,
       data: resultData,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat filter options" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.getMonitoringFilterOptions", error, "Gagal memuat filter options"),
+    };
   }
 }
 
@@ -298,19 +320,43 @@ export interface MonitoringPaginatedParams {
   allowedProdiIds?: string[];
 }
 
+export interface MonitoringSesiRow {
+  id: string;
+  nomorSesi: number;
+  jenisSesi?: "REGULER" | "UTS" | "UAS";
+  kehadiran: Kehadiran | string;
+  lectureNote: boolean | null;
+  slide: boolean | null;
+  video: boolean | null;
+  conference: boolean | null;
+  tugas: boolean | null;
+  kuis: boolean | null;
+  catatanCdu?: string | null;
+  catatan?: string | null;
+  dosenPengajarId?: string | null;
+  statusPengajar?: StatusPengajar;
+  catatanGantiDosen?: string | null;
+  dosenPengajar?: {
+    id: string;
+    nama: string;
+    nidn?: string | null;
+  } | null;
+  updatedAt: Date | string;
+}
+
 export interface MonitoringKelasProcessedItem {
   id: string;
   kodeKelas: string;
   jadwalHari: string | null;
   jadwalJam: string | null;
   ruangan?: string | null;
-  modePembelajaran: "DARING" | "LURING" | "BIMBINGAN";
+  modePembelajaran: ModePembelajaran;
   updatedAt: Date | string;
   semester: {
     id: string;
     tahunAkademik: string;
     periode: string;
-    aktif: boolean;
+    aktif?: boolean;
   };
   mataKuliah: {
     id: string;
@@ -333,29 +379,9 @@ export interface MonitoringKelasProcessedItem {
     nama: string;
     nidn: string | null;
   } | null;
-  monitoringSesi: Array<{
-    id: string;
-    nomorSesi: number;
-    jenisSesi: "REGULER" | "UTS" | "UAS";
-    kehadiran: string;
-    lectureNote: boolean | null;
-    slide: boolean | null;
-    video: boolean | null;
-    conference: boolean | null;
-    tugas: boolean | null;
-    kuis: boolean | null;
-    dosenPengajarId?: string | null;
-    statusPengajar?: "UTAMA" | "TANDEM" | "PENGGANTI_INSIDENTAL" | "PERGANTIAN_TETAP";
-    catatanGantiDosen?: string | null;
-    dosenPengajar?: {
-      id: string;
-      nama: string;
-      nidn?: string | null;
-    } | null;
-    updatedAt: Date | string;
-  }>;
+  monitoringSesi: MonitoringSesiRow[];
   summary: ClassSummaryResult;
-  targetSesiData?: any;
+  targetSesiData?: MonitoringSesiRow;
   targetSesiPillars?: SessionPillarResult | null;
   targetSesiNeedsContentCheck?: boolean;
   isMonitored: boolean;
@@ -459,7 +485,12 @@ const LEAN_KELAS_SELECT = {
     },
     orderBy: { nomorSesi: "asc" as const },
   },
-};
+} satisfies Prisma.KelasSelect;
+
+type LeanKelasRow = Prisma.KelasGetPayload<{ select: typeof LEAN_KELAS_SELECT }>;
+type SemesterWithHariLibur = Prisma.SemesterGetPayload<{
+  include: { hariLibur: true };
+}>;
 
 /**
  * Helper terpusat untuk menentukan apakah suatu sesi perkuliahan memerlukan pemeriksaan konten (Tab "Perlu Cek Konten"):
@@ -493,7 +524,10 @@ function isSessionNeedsContentCheck(
 
   if (sesi.kehadiran !== "HADIR") return false;
 
-  const pillars = calculateSessionPillars(sesi, modePembelajaran as any);
+  const pillars = calculateSessionPillars(
+    sesi,
+    modePembelajaran as "DARING" | "LURING" | "BIMBINGAN"
+  );
   return pillars.score === 0;
 }
 
@@ -506,7 +540,7 @@ function isSessionNeedsContentCheck(
 function buildMonitoringTabWhere(
   monitoringTab: string | undefined,
   currentSesi: number
-): any {
+): Prisma.KelasWhereInput | null {
   const isExam = currentSesi === 8 || currentSesi === 16;
   if (!monitoringTab || monitoringTab === "ALL") return null;
 
@@ -515,7 +549,7 @@ function buildMonitoringTabWhere(
       monitoringSesi: {
         some: {
           nomorSesi: currentSesi,
-          kehadiran: "BELUM_DIISI" as any,
+          kehadiran: "BELUM_DIISI",
           AND: [{ OR: [{ catatanCdu: null }, { catatanCdu: "" }] }],
         },
       },
@@ -527,14 +561,14 @@ function buildMonitoringTabWhere(
       return { id: "__NO_MATCH__" };
     }
     return {
-      modePembelajaran: { not: "BIMBINGAN" as any },
+      modePembelajaran: { not: "BIMBINGAN" },
       OR: [
         {
-          modePembelajaran: "LURING" as any,
+          modePembelajaran: "LURING",
           monitoringSesi: {
             some: {
               nomorSesi: currentSesi,
-              kehadiran: "HADIR" as any,
+              kehadiran: "HADIR",
               AND: [{ OR: [{ catatanCdu: null }, { catatanCdu: "" }] }],
               slide: { not: true },
               lectureNote: { not: true },
@@ -544,11 +578,11 @@ function buildMonitoringTabWhere(
           },
         },
         {
-          modePembelajaran: "DARING" as any,
+          modePembelajaran: "DARING",
           monitoringSesi: {
             some: {
               nomorSesi: currentSesi,
-              kehadiran: "HADIR" as any,
+              kehadiran: "HADIR",
               AND: [{ OR: [{ catatanCdu: null }, { catatanCdu: "" }] }],
               slide: { not: true },
               lectureNote: { not: true },
@@ -579,16 +613,16 @@ function buildMonitoringTabWhere(
           monitoringSesi: {
             some: {
               nomorSesi: currentSesi,
-              kehadiran: { in: ["TIDAK_HADIR" as any, "HADIR_TIDAK_LENGKAP" as any] },
+              kehadiran: { in: ["TIDAK_HADIR", "HADIR_TIDAK_LENGKAP"] },
             },
           },
         },
         {
-          modePembelajaran: "BIMBINGAN" as any,
+          modePembelajaran: "BIMBINGAN",
           monitoringSesi: {
             some: {
               nomorSesi: currentSesi,
-              kehadiran: { not: "BELUM_DIISI" as any },
+              kehadiran: { not: "BELUM_DIISI" },
             },
           },
         },
@@ -598,18 +632,18 @@ function buildMonitoringTabWhere(
                 monitoringSesi: {
                   some: {
                     nomorSesi: currentSesi,
-                    kehadiran: "HADIR" as any,
+                    kehadiran: "HADIR" as Kehadiran,
                   },
                 },
               },
             ]
           : [
               {
-                modePembelajaran: "LURING" as any,
+                modePembelajaran: "LURING" as ModePembelajaran,
                 monitoringSesi: {
                   some: {
                     nomorSesi: currentSesi,
-                    kehadiran: "HADIR" as any,
+                    kehadiran: "HADIR" as Kehadiran,
                     OR: [
                       { slide: true },
                       { lectureNote: true },
@@ -620,11 +654,11 @@ function buildMonitoringTabWhere(
                 },
               },
               {
-                modePembelajaran: "DARING" as any,
+                modePembelajaran: "DARING" as ModePembelajaran,
                 monitoringSesi: {
                   some: {
                     nomorSesi: currentSesi,
-                    kehadiran: "HADIR" as any,
+                    kehadiran: "HADIR" as Kehadiran,
                     OR: [
                       { slide: true },
                       { lectureNote: true },
@@ -644,32 +678,36 @@ function buildMonitoringTabWhere(
   return null;
 }
 
-function buildStatusWhere(filterStatus: string | undefined, currentSesi: number): any {
+function buildStatusWhere(
+  filterStatus: string | undefined,
+  currentSesi: number
+): Prisma.KelasWhereInput | null {
   if (!filterStatus || filterStatus === "ALL") return null;
   if (filterStatus === "HADIR") {
-    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "HADIR" as any } } };
+    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "HADIR" } } };
   }
   if (filterStatus === "HTL") {
-    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "HADIR_TIDAK_LENGKAP" as any } } };
+    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "HADIR_TIDAK_LENGKAP" } } };
   }
   if (filterStatus === "ALPHA") {
-    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "TIDAK_HADIR" as any } } };
+    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "TIDAK_HADIR" } } };
   }
   if (filterStatus === "BELUM_DIISI") {
-    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "BELUM_DIISI" as any } } };
+    return { monitoringSesi: { some: { nomorSesi: currentSesi, kehadiran: "BELUM_DIISI" } } };
   }
   return null;
 }
 
 function mapClassToProcessedItem(
-  cls: any,
+  cls: LeanKelasRow,
   currentSesi: number,
   defaultActiveSesi: number
 ): MonitoringKelasProcessedItem {
-  const summary = calculateClassSummary(cls.monitoringSesi as any, cls.modePembelajaran, defaultActiveSesi);
+  const modePembelajaran = cls.modePembelajaran as "DARING" | "LURING" | "BIMBINGAN";
+  const summary = calculateClassSummary(cls.monitoringSesi, modePembelajaran, defaultActiveSesi);
 
-  const targetSesiData = cls.monitoringSesi.find((s: any) => s.nomorSesi === currentSesi);
-  const rawCatatan = (targetSesiData?.catatanCdu ?? targetSesiData?.catatan ?? "").trim();
+  const targetSesiData = cls.monitoringSesi.find((s) => s.nomorSesi === currentSesi);
+  const rawCatatan = (targetSesiData?.catatanCdu ?? "").trim();
   const hasCatatan = rawCatatan !== "";
   const isMonitored = targetSesiData ? (targetSesiData.kehadiran !== "BELUM_DIISI" || hasCatatan) : false;
   let targetSesiKehadiranLabel = "Belum Dicek";
@@ -677,13 +715,14 @@ function mapClassToProcessedItem(
   let targetSesiIsCatatan = false;
 
   if (targetSesiData) {
-    if (targetSesiData.kehadiran === "HADIR") {
+    const rawKehadiran = targetSesiData.kehadiran as string;
+    if (rawKehadiran === "HADIR") {
       targetSesiKehadiranLabel = "Hadir";
       targetSesiKehadiranColor = "bg-emerald-50 text-emerald-700 border-emerald-200";
-    } else if (targetSesiData.kehadiran === "HADIR_TIDAK_LENGKAP" || targetSesiData.kehadiran === "HTL") {
+    } else if (rawKehadiran === "HADIR_TIDAK_LENGKAP" || rawKehadiran === "HTL") {
       targetSesiKehadiranLabel = "HTL";
       targetSesiKehadiranColor = "bg-amber-50 text-amber-700 border-amber-200";
-    } else if (targetSesiData.kehadiran === "TIDAK_HADIR" || targetSesiData.kehadiran === "ALPHA") {
+    } else if (rawKehadiran === "TIDAK_HADIR" || rawKehadiran === "ALPHA") {
       targetSesiKehadiranLabel = "Alpha";
       targetSesiKehadiranColor = "bg-rose-50 text-rose-700 border-rose-200";
     } else if (hasCatatan) {
@@ -695,7 +734,7 @@ function mapClassToProcessedItem(
   }
 
   let latestTime = new Date(cls.updatedAt).getTime();
-  cls.monitoringSesi.forEach((s: any) => {
+  cls.monitoringSesi.forEach((s) => {
     const sTime = new Date(s.updatedAt).getTime();
     if (sTime > latestTime) latestTime = sTime;
   });
@@ -703,7 +742,7 @@ function mapClassToProcessedItem(
   const updateParts = formatTerakhirUpdateParts(new Date(latestTime));
 
   const peranMap = new Map<string, { id: string; nama: string; status: string; sesiList: number[] }>();
-  cls.monitoringSesi.forEach((s: any) => {
+  cls.monitoringSesi.forEach((s) => {
     const isSub = s.dosenPengajar && s.statusPengajar && s.statusPengajar !== "UTAMA";
     if (isSub) {
       const sub = s.dosenPengajar!;
@@ -722,9 +761,7 @@ function mapClassToProcessedItem(
 
   const dosenPengajarList = Array.from(peranMap.values());
   const isSplitPengajar = dosenPengajarList.length > 0;
-  const targetSesiPillars = targetSesiData ? calculateSessionPillars(targetSesiData, cls.modePembelajaran) : null;
-  const isExam = currentSesi === 8 || currentSesi === 16;
-  const isBimbingan = cls.modePembelajaran === "BIMBINGAN";
+  const targetSesiPillars = targetSesiData ? calculateSessionPillars(targetSesiData, modePembelajaran) : null;
   // Menandai kelas yang sudah diisi presensi HADIR tetapi bukti konten 3 pilar pada sesi tersebut masih 0 dan belum ada catatan admin
   const targetSesiNeedsContentCheck = isSessionNeedsContentCheck(targetSesiData, cls.modePembelajaran);
 
@@ -747,21 +784,10 @@ function mapClassToProcessedItem(
 
 export async function getMonitoringKelasPaginated(params: MonitoringPaginatedParams = {}) {
   try {
-    let effectiveAllowedProdiIds = params.allowedProdiIds;
-    if (!effectiveAllowedProdiIds) {
-      try {
-        const session = await auth();
-        const userRole = (session?.user as any)?.role;
-        const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-        if (userRole === "DOSEN") {
-          effectiveAllowedProdiIds = userProdiIds;
-        }
-      } catch {
-        // non-blocking
-      }
-    }
+    await requireAdminOrSuper();
+    const effectiveAllowedProdiIds = undefined as string[] | undefined;
 
-    let targetSemester: any = null;
+    let targetSemester: SemesterWithHariLibur | null = null;
     if (params.semesterId) {
       targetSemester = await prisma.semester.findUnique({
         where: { id: params.semesterId },
@@ -802,7 +828,7 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
     const page = Math.max(1, params.page || 1);
     const pageSize = Math.max(1, Math.min(1000, params.pageSize || 20));
 
-    const baseWhere: any = {};
+    const baseWhere: Prisma.KelasWhereInput = {};
     if (targetSemesterId) {
       baseWhere.semesterId = targetSemesterId;
     }
@@ -818,7 +844,7 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
     }
 
     if (params.filterMode && params.filterMode !== "ALL") {
-      baseWhere.modePembelajaran = params.filterMode;
+      baseWhere.modePembelajaran = params.filterMode as ModePembelajaran;
     }
 
     if (params.filterHari && params.filterHari !== "ALL") {
@@ -859,21 +885,15 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
     const [totalInBase, belumDimonitorCount, perluCekKontenCount, selesaiDimonitorCount] = await Promise.all([
       prisma.kelas.count({ where: baseWhere }),
       prisma.kelas.count({
-        where: {
-          AND: [baseWhere, tabWhereBelum],
-        },
+        where: tabWhereBelum ? { AND: [baseWhere, tabWhereBelum] } : baseWhere,
       }),
       (isExam || isBimbinganOnly)
         ? Promise.resolve(0)
         : prisma.kelas.count({
-            where: {
-              AND: [baseWhere, tabWhereKonten],
-            },
+            where: tabWhereKonten ? { AND: [baseWhere, tabWhereKonten] } : baseWhere,
           }),
       prisma.kelas.count({
-        where: {
-          AND: [baseWhere, tabWhereSelesai],
-        },
+        where: tabWhereSelesai ? { AND: [baseWhere, tabWhereSelesai] } : baseWhere,
       }),
     ]);
 
@@ -881,11 +901,12 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
     const tabWhere = buildMonitoringTabWhere(params.monitoringTab, currentSesi);
     const statusWhere = buildStatusWhere(params.filterStatus, currentSesi);
 
-    const conditions: any[] = [];
+    const conditions: Prisma.KelasWhereInput[] = [];
     if (tabWhere) conditions.push(tabWhere);
     if (statusWhere) conditions.push(statusWhere);
 
-    const targetWhere = conditions.length > 0 ? { AND: [baseWhere, ...conditions] } : baseWhere;
+    const targetWhere: Prisma.KelasWhereInput =
+      conditions.length > 0 ? { AND: [baseWhere, ...conditions] } : baseWhere;
 
     // Tentukan totalFiltered untuk paginasi (instan tanpa query tambahan jika hanya ganti tab)
     let totalFiltered = totalInBase;
@@ -899,7 +920,7 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
       totalFiltered = await prisma.kelas.count({ where: targetWhere });
     }
 
-    let rawClasses: any[] = [];
+    let rawClasses: LeanKelasRow[] = [];
 
     // 3. Paginasi & Pengurutan Cepat
     if (sort === "JADWAL_ASC" || sort === "JADWAL_DESC") {
@@ -925,7 +946,9 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
           select: LEAN_KELAS_SELECT,
         });
         const map = new Map(fetched.map((f) => [f.id, f]));
-        rawClasses = pageIds.map((id) => map.get(id)).filter(Boolean) as any[];
+        rawClasses = pageIds
+          .map((id) => map.get(id))
+          .filter((item): item is LeanKelasRow => Boolean(item));
       }
     } else if (sort === "KEHADIRAN_DESC" || sort === "KEHADIRAN_ASC" || sort === "PILAR_DESC" || sort === "PILAR_ASC") {
       // Optimasi Two-Pass: Hanya ambil data minimal untuk skor, hitung urutan, dan ambil baris lengkap halaman ini
@@ -950,7 +973,10 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
       });
 
       const scored = lightweightRows.map((cls) => {
-        const summary = calculateClassSummary(cls.monitoringSesi as any, cls.modePembelajaran as any);
+        const summary = calculateClassSummary(
+          cls.monitoringSesi,
+          cls.modePembelajaran as "DARING" | "LURING" | "BIMBINGAN"
+        );
         return {
           id: cls.id,
           persenKehadiran: summary.persenKehadiran,
@@ -975,10 +1001,12 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
           select: LEAN_KELAS_SELECT,
         });
         const map = new Map(fetched.map((f) => [f.id, f]));
-        rawClasses = pageIds.map((id) => map.get(id)).filter(Boolean) as any[];
+        rawClasses = pageIds
+          .map((id) => map.get(id))
+          .filter((item): item is LeanKelasRow => Boolean(item));
       }
     } else {
-      let orderBy: any = [{ updatedAt: "desc" }, { id: "asc" }];
+      let orderBy: Prisma.KelasOrderByWithRelationInput[] = [{ updatedAt: "desc" }, { id: "asc" }];
       if (sort === "TERBARU") orderBy = [{ updatedAt: "desc" }, { id: "asc" }];
       else if (sort === "TERLAMA") orderBy = [{ updatedAt: "asc" }, { id: "asc" }];
       else if (sort === "KODE_ASC") orderBy = [{ kodeKelas: "asc" }, { id: "asc" }];
@@ -1020,8 +1048,15 @@ export async function getMonitoringKelasPaginated(params: MonitoringPaginatedPar
         defaultActiveSesi,
       },
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat monitoring kelas paginasi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError(
+        "monitoring.getMonitoringKelasPaginated",
+        error,
+        "Gagal memuat monitoring kelas paginasi"
+      ),
+    };
   }
 }
 
@@ -1039,29 +1074,28 @@ export interface SequentialKelasFilterParams {
   currentKelasId?: string;
 }
 
+export interface SequentialKelasItem {
+  id: string;
+  kodeKelas: string;
+  mataKuliah: { nama: string; kode: string; prodi?: { id: string; nama: string } };
+  dosen: { nama: string };
+  dosen2?: { nama: string } | null;
+  jadwalHari?: string | null;
+  jadwalJam?: string | null;
+}
+
 // In-memory cache untuk antrean sequential kelas agar transisi "Simpan & Lanjut" instan (0.1 ms)
-const sequentialListCacheStore = new Map<string, { data: any[]; timestamp: number }>();
 const SEQUENTIAL_CACHE_TTL_MS = 60 * 1000; // 60 detik
 
 export async function invalidateSequentialListCache() {
-  sequentialListCacheStore.clear();
+  await requireAdminOrSuper();
+  sequentialCacheStore.clear();
 }
 
 export async function getFilteredSequentialKelasList(params: SequentialKelasFilterParams = {}) {
   try {
-    let effectiveAllowedProdiIds = params.allowedProdiIds;
-    if (!effectiveAllowedProdiIds) {
-      try {
-        const session = await auth();
-        const userRole = (session?.user as any)?.role;
-        const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-        if (userRole === "DOSEN") {
-          effectiveAllowedProdiIds = userProdiIds;
-        }
-      } catch {
-        // non-blocking
-      }
-    }
+    await requireAdminOrSuper();
+    const effectiveAllowedProdiIds = undefined as string[] | undefined;
 
     const cacheKey = [
       params.semesterId || "def",
@@ -1073,18 +1107,18 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
       params.selectedSesi || 0,
       params.searchQuery || "",
       params.sortBy || "TERBARU",
-      effectiveAllowedProdiIds ? effectiveAllowedProdiIds.slice().sort().join(",") : "ALL",
+      "ALL",
     ].join("::");
 
-    const cached = sequentialListCacheStore.get(cacheKey);
+    const cached = sequentialCacheStore.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < SEQUENTIAL_CACHE_TTL_MS) {
-      const list = cached.data;
+      const list = cached.data as SequentialKelasItem[];
       if (!params.currentKelasId || list.some((k) => k.id === params.currentKelasId)) {
         return { success: true, data: list };
       }
     }
 
-    let targetSemester: any = null;
+    let targetSemester: SemesterWithHariLibur | null = null;
     if (params.semesterId) {
       targetSemester = await prisma.semester.findUnique({
         where: { id: params.semesterId },
@@ -1122,7 +1156,7 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
         ? params.selectedSesi
         : defaultActiveSesi;
 
-    const baseWhere: any = {};
+    const baseWhere: Prisma.KelasWhereInput = {};
     if (targetSemesterId) {
       baseWhere.semesterId = targetSemesterId;
     }
@@ -1138,7 +1172,7 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
     }
 
     if (params.filterMode && params.filterMode !== "ALL") {
-      baseWhere.modePembelajaran = params.filterMode;
+      baseWhere.modePembelajaran = params.filterMode as ModePembelajaran;
     }
 
     if (params.filterHari && params.filterHari !== "ALL") {
@@ -1166,35 +1200,18 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
     }
 
     const sort = params.sortBy || "TERBARU";
-    const isCustomSortOrFilter =
-      params.monitoringTab !== "ALL" ||
-      Boolean(params.filterStatus && params.filterStatus !== "ALL") ||
-      sort === "KEHADIRAN_DESC" ||
-      sort === "KEHADIRAN_ASC" ||
-      sort === "PILAR_DESC" ||
-      sort === "PILAR_ASC" ||
-      sort === "JADWAL_ASC" ||
-      sort === "JADWAL_DESC";
 
-    let resultList: Array<{
-      id: string;
-      kodeKelas: string;
-      mataKuliah: { nama: string; kode: string; prodi?: { id: string; nama: string } };
-      dosen: { nama: string };
-      dosen2?: { nama: string } | null;
-      jadwalHari?: string | null;
-      jadwalJam?: string | null;
-    }> = [];
+    let resultList: SequentialKelasItem[] = [];
 
     // Bangun kondisi tab & status di database
     const tabWhere = buildMonitoringTabWhere(params.monitoringTab, currentSesi);
     const statusWhere = buildStatusWhere(params.filterStatus, currentSesi);
 
-    const conditions: any[] = [];
+    const conditions: Prisma.KelasWhereInput[] = [];
     if (tabWhere) conditions.push(tabWhere);
     if (statusWhere) conditions.push(statusWhere);
 
-    let seqTargetWhere = baseWhere;
+    let seqTargetWhere: Prisma.KelasWhereInput = baseWhere;
     if (conditions.length > 0) {
       seqTargetWhere = params.currentKelasId
         ? { AND: [baseWhere, { OR: [{ id: params.currentKelasId }, { AND: conditions }] }] }
@@ -1238,7 +1255,10 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
         },
       });
       const processed = allMatching.map((cls) => {
-        const summary = calculateClassSummary(cls.monitoringSesi as any, cls.modePembelajaran as any);
+        const summary = calculateClassSummary(
+          cls.monitoringSesi,
+          cls.modePembelajaran as "DARING" | "LURING" | "BIMBINGAN"
+        );
         return {
           cls,
           persenKehadiran: summary.persenKehadiran,
@@ -1290,7 +1310,7 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
         jadwalJam: c.jadwalJam,
       }));
     } else {
-      let orderBy: any = [{ updatedAt: "desc" }, { id: "asc" }];
+      let orderBy: Prisma.KelasOrderByWithRelationInput[] = [{ updatedAt: "desc" }, { id: "asc" }];
       if (sort === "TERBARU") orderBy = [{ updatedAt: "desc" }, { id: "asc" }];
       else if (sort === "TERLAMA") orderBy = [{ updatedAt: "asc" }, { id: "asc" }];
       else if (sort === "KODE_ASC") orderBy = [{ kodeKelas: "asc" }, { id: "asc" }];
@@ -1356,26 +1376,41 @@ export async function getFilteredSequentialKelasList(params: SequentialKelasFilt
       }
     }
 
-    sequentialListCacheStore.set(cacheKey, { data: resultList, timestamp: Date.now() });
+    sequentialCacheStore.set(cacheKey, { data: resultList, timestamp: Date.now() });
 
     return {
       success: true,
       data: resultList,
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
       success: false,
-      error: error.message || "Gagal memuat daftar kelas sekuensial",
+      error: sanitizeActionError(
+        "monitoring.getFilteredSequentialKelasList",
+        error,
+        "Gagal memuat daftar kelas sekuensial"
+      ),
       data: [],
     };
   }
 }
 
-let cachedDosenList: any[] | null = null;
+export interface DosenOptionItem {
+  id: string;
+  nama: string;
+  nidn: string | null;
+  prodi: {
+    id: string;
+    nama: string;
+    kode: string;
+  };
+}
+
+let cachedDosenList: DosenOptionItem[] | null = null;
 let cachedDosenTimestamp = 0;
 const DOSEN_CACHE_TTL_MS = 5 * 60 * 1000; // 5 menit
 
-async function getCachedDosenList() {
+async function getCachedDosenList(): Promise<DosenOptionItem[]> {
   if (cachedDosenList && Date.now() - cachedDosenTimestamp < DOSEN_CACHE_TTL_MS) {
     return cachedDosenList;
   }
@@ -1403,17 +1438,25 @@ async function getCachedDosenList() {
  * Server Action khusus untuk memuat daftar seluruh dosen secara on-demand / lazy.
  * Hanya dipanggil saat admin membuka modal "Ganti Dosen", sehingga halaman kelas tidak perlu memuat ratusan dosen di awal.
  */
-export async function getDosenOptionsAction(): Promise<{ success: boolean; data?: any[]; error?: string }> {
+export async function getDosenOptionsAction(): Promise<{ success: boolean; data?: DosenOptionItem[]; error?: string }> {
   try {
+    await requireAdminOrSuper();
     const allDosen = await getCachedDosenList();
     return { success: true, data: allDosen };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat daftar dosen" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.getDosenOptionsAction", error, "Gagal memuat daftar dosen"),
+    };
   }
 }
 
 export async function getMonitoringKelasDetail(kelasId: string) {
   try {
+    await requireAdminOrSuper();
+    if (!kelasId || typeof kelasId !== "string" || kelasId.trim().length > 64) {
+      return { success: false, error: "ID kelas tidak valid" };
+    }
     // Lean Payload: Hanya ambil data kelas, dosen pengampu, dan 16 sesi monitoring (tanpa mengirim seluruh dosen universitas)
     const kelas = await prisma.kelas.findUnique({
       where: { id: kelasId },
@@ -1503,8 +1546,11 @@ export async function getMonitoringKelasDetail(kelasId: string) {
       success: true,
       data: kelas,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat detail monitoring kelas" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.getMonitoringKelasDetail", error, "Gagal memuat detail monitoring kelas"),
+    };
   }
 }
 
@@ -1535,7 +1581,11 @@ export async function updateSingleMonitoringSesi(
   }
 ) {
   try {
-    const updatePayload: any = {};
+    await requireAdminOrSuper();
+    if (!sesiId || typeof sesiId !== "string" || sesiId.trim().length > 64) {
+      return { success: false, error: "ID sesi tidak valid" };
+    }
+    const updatePayload: Prisma.MonitoringSesiUncheckedUpdateInput = {};
     if (data.kehadiran !== undefined) {
       updatePayload.kehadiran = normalizeKehadiran(data.kehadiran);
     }
@@ -1562,7 +1612,7 @@ export async function updateSingleMonitoringSesi(
     }
 
     const updated = await prisma.monitoringSesi.update({
-      where: { id: sesiId },
+      where: { id: sesiId.trim() },
       data: updatePayload,
       select: { id: true, kelasId: true },
     });
@@ -1571,8 +1621,11 @@ export async function updateSingleMonitoringSesi(
     // Laporan biarkan kedaluwarsa lewat TTL cache (30 detik).
     revalidatePath("/monitoring");
     return { success: true, data: updated };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal menyimpan perubahan sesi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.updateSingleMonitoringSesi", error, "Gagal menyimpan perubahan sesi"),
+    };
   }
 }
 
@@ -1596,13 +1649,21 @@ export async function updateBatchMonitoringSesi(
   }>
 ) {
   try {
+    await requireAdminOrSuper();
+
+    if (!kelasId || typeof kelasId !== "string" || kelasId.trim().length > 64) {
+      return { success: false, error: "ID kelas tidak valid" };
+    }
     if (!sesiList || sesiList.length === 0) {
       return { success: true };
+    }
+    if (sesiList.length > 32) {
+      return { success: false, error: "Jumlah sesi melebihi batas wajar" };
     }
 
     await prisma.$transaction(
       sesiList.map((sesi) => {
-        const updateData: any = {
+        const updateData: Prisma.MonitoringSesiUncheckedUpdateManyInput = {
           kehadiran: normalizeKehadiran(sesi.kehadiran) || "BELUM_DIISI",
           lectureNote: sesi.lectureNote,
           slide: sesi.slide,
@@ -1624,8 +1685,8 @@ export async function updateBatchMonitoringSesi(
         if (sesi.catatanGantiDosen !== undefined) {
           updateData.catatanGantiDosen = sesi.catatanGantiDosen || null;
         }
-        return prisma.monitoringSesi.update({
-          where: { id: sesi.id },
+        return prisma.monitoringSesi.updateMany({
+          where: { id: sesi.id, kelasId: kelasId.trim() },
           data: updateData,
         });
       })
@@ -1634,8 +1695,11 @@ export async function updateBatchMonitoringSesi(
     // PERF: Hanya revalidate monitoring — laporan kedaluwarsa via TTL cache.
     revalidatePath("/monitoring");
     return { success: true };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal menyimpan perubahan batch sesi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.updateBatchMonitoringSesi", error, "Gagal menyimpan perubahan batch sesi"),
+    };
   }
 }
 
@@ -1650,7 +1714,19 @@ export interface GantiDosenParams {
 
 export async function gantiDosenSesiAction(params: GantiDosenParams) {
   try {
+    await requireAdminOrSuper();
+
     const { kelasId, nomorSesiMulai, nomorSesiSampai, dosenPengajarId, statusPengajar, catatanGantiDosen } = params;
+    if (
+      !kelasId ||
+      !Number.isInteger(nomorSesiMulai) ||
+      !Number.isInteger(nomorSesiSampai) ||
+      nomorSesiMulai < 1 ||
+      nomorSesiSampai > 16 ||
+      nomorSesiMulai > nomorSesiSampai
+    ) {
+      return { success: false, error: "Rentang sesi tidak valid" };
+    }
 
     await prisma.monitoringSesi.updateMany({
       where: {
@@ -1674,16 +1750,24 @@ export async function gantiDosenSesiAction(params: GantiDosenParams) {
       success: true,
       message: `Berhasil memperbarui pengajar untuk Sesi ${nomorSesiMulai}–${nomorSesiSampai}`,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memperbarui dosen pengajar sesi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.gantiDosenSesiAction", error, "Gagal memperbarui dosen pengajar sesi"),
+    };
   }
 }
 
 export async function parseExcelAction(formData: FormData) {
   try {
+    await requireAdminOrSuper();
+
     const file = formData.get("file") as File;
     if (!file) {
       return { success: false, error: "File Excel tidak ditemukan" };
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      return { success: false, error: "Ukuran file Excel maksimal 10MB" };
     }
 
     const arrayBuffer = await file.arrayBuffer();
@@ -1698,8 +1782,11 @@ export async function parseExcelAction(formData: FormData) {
       success: true,
       data: parseResult,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memproses file Excel" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.parseExcelAction", error, "Gagal memproses file Excel"),
+    };
   }
 }
 
@@ -1708,6 +1795,12 @@ export async function applyExcelImportToKelas(
   parsedSesiData: ParsedSesiData[]
 ) {
   try {
+    await requireAdminOrSuper();
+
+    if (!Array.isArray(parsedSesiData) || parsedSesiData.length > 32) {
+      return { success: false, error: "Data sesi impor tidak valid" };
+    }
+
     const kelas = await prisma.kelas.findUnique({
       where: { id: kelasId },
       select: {
@@ -1756,8 +1849,11 @@ export async function applyExcelImportToKelas(
     revalidatePath("/monitoring");
     revalidatePath("/master/kelas");
     return { success: true };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal menerapkan data Excel ke kelas" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.applyExcelImportToKelas", error, "Gagal menerapkan data Excel ke kelas"),
+    };
   }
 }
 
@@ -1770,6 +1866,8 @@ export async function quickSetAllAttendance(
   kehadiran: "HADIR" | "TIDAK_HADIR" | "HADIR_TIDAK_LENGKAP" | "BELUM_DIISI" | "ALPHA" | "HADIR_TDK_LENGKAP"
 ) {
   try {
+    await requireAdminOrSuper();
+
     const norm = normalizeKehadiran(kehadiran) || "BELUM_DIISI";
     await prisma.monitoringSesi.updateMany({
       where: { kelasId },
@@ -1779,13 +1877,18 @@ export async function quickSetAllAttendance(
     // PERF: Hanya revalidate monitoring.
     revalidatePath("/monitoring");
     return { success: true };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal mengubah kehadiran massal" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.quickSetAllAttendance", error, "Gagal mengubah kehadiran massal"),
+    };
   }
 }
 
 export async function quickSetAllPillars(kelasId: string, setComplete: boolean = true) {
   try {
+    await requireAdminOrSuper();
+
     // Sesi reguler saja (1-7 & 9-15)
     await prisma.monitoringSesi.updateMany({
       where: {
@@ -1802,8 +1905,11 @@ export async function quickSetAllPillars(kelasId: string, setComplete: boolean =
     // PERF: Hanya revalidate monitoring.
     revalidatePath("/monitoring");
     return { success: true };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal mengatur 3 pilar massal" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.quickSetAllPillars", error, "Gagal mengatur 3 pilar massal"),
+    };
   }
 }
 
@@ -1813,9 +1919,14 @@ export async function bulkSetAttendanceAction(params: {
   kehadiran: "HADIR" | "TIDAK_HADIR" | "HADIR_TIDAK_LENGKAP" | "BELUM_DIISI" | "ALPHA" | "HADIR_TDK_LENGKAP";
 }) {
   try {
+    await requireAdminOrSuper();
+
     const { kelasIds, nomorSesi, kehadiran } = params;
     if (!kelasIds || kelasIds.length === 0) {
       return { success: false, error: "Tidak ada kelas yang dipilih" };
+    }
+    if (kelasIds.length > 500 || !Number.isInteger(nomorSesi) || nomorSesi < 1 || nomorSesi > 16) {
+      return { success: false, error: "Parameter presensi massal tidak valid" };
     }
     const norm = normalizeKehadiran(kehadiran) || "BELUM_DIISI";
 
@@ -1836,8 +1947,11 @@ export async function bulkSetAttendanceAction(params: {
       success: true,
       updatedCount: updateRes.count,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memperbarui presensi masal" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("monitoring.bulkSetAttendanceAction", error, "Gagal memperbarui presensi masal"),
+    };
   }
 }
 

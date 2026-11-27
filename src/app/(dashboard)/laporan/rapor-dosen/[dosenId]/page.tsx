@@ -3,8 +3,9 @@
 
 import { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeft, AlertCircle } from "lucide-react";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getRaporDosenDetail } from "@/actions/rapor";
 import RaporDosenDetailClient from "./RaporDosenDetailClient";
 
@@ -48,11 +49,15 @@ export default async function RaporDosenDetailPage({
   params,
   searchParams,
 }: PageProps) {
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+
   const { dosenId } = await params;
   const { semesterId } = await searchParams;
 
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
+  const userRole = session.user.role;
   const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
   const isDosen = userRole === "DOSEN";
 

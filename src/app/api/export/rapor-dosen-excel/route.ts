@@ -5,20 +5,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getRaporDosenList } from "@/actions/rapor";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession, resolveScopedProdiFilter } from "@/lib/action-auth";
+import { sanitizeWorkbookCells } from "@/lib/excel-export-utils";
+import {
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+} from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getVerifiedSession();
+    if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    const userRole = (session.user as any).role;
-    const userProdiIds = ((session.user as any).prodiIds as string[]) || [];
-    const isDosen = userRole === "DOSEN";
 
     const { searchParams } = new URL(request.url);
     const semesterId = searchParams.get("semesterId") || undefined;
@@ -28,14 +29,17 @@ export async function GET(request: NextRequest) {
     const sortField = searchParams.get("sortField") || "nama";
     const sortOrder = searchParams.get("sortOrder") || "asc";
 
-    let targetProdiId = prodiId;
-    if (isDosen) {
-      if (prodiId && prodiId !== "ALL" && userProdiIds.includes(prodiId)) {
-        targetProdiId = prodiId;
-      } else {
-        targetProdiId = userProdiIds[0];
-      }
+    const scope = resolveScopedProdiFilter(session, prodiId);
+    if (scope.isDosen && scope.emptyScope) {
+      return NextResponse.json(
+        { error: "Forbidden. Program Studi di luar hak akses Anda." },
+        { status: 403 }
+      );
     }
+
+    const targetProdiId = scope.isDosen
+      ? scope.effectiveProdiId ?? scope.allowedProdiIds?.[0]
+      : prodiId;
 
     // Ambil data rapor dosen dari Server Action
     const res = await getRaporDosenList({
@@ -438,6 +442,7 @@ export async function GET(request: NextRequest) {
     // ─────────────────────────────────────────────────────────────────────────
     // 5. GENERATE BUFFER & RETURN RESPONSE
     // ─────────────────────────────────────────────────────────────────────────
+    sanitizeWorkbookCells(workbook);
     const buffer = await workbook.xlsx.writeBuffer();
 
     // Penamaan file yang bersih dan representatif
@@ -446,7 +451,10 @@ export async function GET(request: NextRequest) {
       : "_Semua_Prodi";
     const cleanTahun = (currentSemester?.tahunAkademik || "2026-2027").replace(/\//g, "-");
     const cleanPeriode = (currentSemester?.periode || "Ganjil").replace(/[^a-zA-Z0-9]/g, "");
-    const filename = `Rapor_Tridharma_Dosen_CDU${cleanProdi}_${cleanTahun}_${cleanPeriode}.xlsx`;
+    const filename = sanitizeContentDispositionFilename(
+      `Rapor_Tridharma_Dosen_CDU${cleanProdi}_${cleanTahun}_${cleanPeriode}.xlsx`,
+      "Rapor_Tridharma_Dosen_CDU.xlsx"
+    );
 
     return new NextResponse(buffer, {
       status: 200,
@@ -457,9 +465,8 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error("Excel export error (rapor-dosen):", error);
     return NextResponse.json(
-      { error: error.message || "Gagal membuat file Excel Rapor Dosen" },
+      { error: sanitizeActionError("export.raporDosen", error, "Gagal membuat file Excel Rapor Dosen") },
       { status: 500 }
     );
   }

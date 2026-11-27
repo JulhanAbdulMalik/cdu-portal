@@ -2,8 +2,8 @@
 // Halaman Kelola Akun Pengguna - Khusus Role SUPER_ADMIN
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getUserList } from "@/actions/user";
 import { prisma } from "@/lib/prisma";
 import UserManagementClient from "./UserManagementClient";
@@ -13,16 +13,15 @@ export const metadata: Metadata = {
 };
 
 export default async function KelolaAkunPage() {
-  const session = await auth();
+  const session = await getVerifiedSession();
 
   // Proteksi: Jika belum login arahkan ke login
-  if (!session?.user) {
+  if (!session) {
     redirect("/login");
   }
 
   // Proteksi Khusus: Hanya SUPER_ADMIN yang diizinkan mengakses halaman ini
-  const userRole = (session.user as any)?.role;
-  if (userRole !== "SUPER_ADMIN") {
+  if (session.user.role !== "SUPER_ADMIN") {
     redirect("/");
   }
 

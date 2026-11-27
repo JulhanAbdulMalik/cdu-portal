@@ -3,9 +3,9 @@
 // Server Actions untuk Fitur Notifikasi Resmi CDU (Pengumuman & Peringatan Pelanggaran)
 
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession, requireAdminOrSuper } from "@/lib/action-auth";
+import { sanitizeSafeUrl, sanitizeActionError } from "@/lib/security";
 import { revalidatePath } from "next/cache";
-import { formatExternalUrl } from "@/lib/utils";
 
 export type NotificationType = "PENGUMUMAN" | "PERINGATAN";
 export type NotificationTarget = "SEMUA" | "ROLE_DOSEN" | "PRODI" | "USER_SPESIFIK";
@@ -88,14 +88,14 @@ export async function getUserNotifications(): Promise<{
   error?: string;
 }> {
   try {
-    const session = await auth();
+    const session = await getVerifiedSession();
     if (!session?.user?.id) {
       return { success: false, error: "Unauthorized" };
     }
 
     const currentUserId = session.user.id;
-    const userRole = (session.user as any)?.role;
-    const userProdiIds: string[] = ((session.user as any)?.prodiIds as string[]) || [];
+    const userRole = session.user.role;
+    const userProdiIds = session.user.prodiIds;
 
     // Filter kondisi target notifikasi
     const targetConditions: any[] = [
@@ -184,7 +184,7 @@ export async function getUserNotifications(): Promise<{
  */
 export async function markNotificationAsRead(notificationId: string) {
   try {
-    const session = await auth();
+    const session = await getVerifiedSession();
     if (!session?.user?.id) {
       return { success: false, error: "Unauthorized" };
     }
@@ -215,14 +215,14 @@ export async function markNotificationAsRead(notificationId: string) {
  */
 export async function markAllNotificationsAsRead() {
   try {
-    const session = await auth();
+    const session = await getVerifiedSession();
     if (!session?.user?.id) {
       return { success: false, error: "Unauthorized" };
     }
 
     const currentUserId = session.user.id;
-    const userRole = (session.user as any)?.role;
-    const userProdiIds: string[] = ((session.user as any)?.prodiIds as string[]) || [];
+    const userRole = session.user.role;
+    const userProdiIds = session.user.prodiIds;
 
     const targetConditions: any[] = [
       { targetTipe: "SEMUA" },
@@ -286,11 +286,7 @@ export async function markAllNotificationsAsRead() {
  */
 export async function createNotification(input: CreateNotificationInput) {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return { success: false, error: "Akses ditolak: Hanya Admin dan Super Admin yang dapat membuat notifikasi" };
-    }
+    const session = await requireAdminOrSuper();
 
     if (!input.judul || input.judul.trim().length < 3) {
       return { success: false, error: "Judul notifikasi minimal 3 karakter" };
@@ -331,6 +327,14 @@ export async function createNotification(input: CreateNotificationInput) {
       }
     }
 
+    let safeTautanUrl: string | null = null;
+    if (input.tautanUrl && input.tautanUrl.trim()) {
+      safeTautanUrl = sanitizeSafeUrl(input.tautanUrl.trim(), { allowRelative: true });
+      if (!safeTautanUrl) {
+        return { success: false, error: "Format tautan URL tidak valid atau tidak diizinkan" };
+      }
+    }
+
     const createData: any = {
       tipe: input.tipe,
       targetTipe: input.targetTipe,
@@ -339,10 +343,10 @@ export async function createNotification(input: CreateNotificationInput) {
       judul: input.judul.trim(),
       pesan: input.pesan.trim(),
       urgensi: input.urgensi || "PENTING",
-      tautanUrl: input.tautanUrl && input.tautanUrl.trim() ? formatExternalUrl(input.tautanUrl.trim()) : null,
+      tautanUrl: safeTautanUrl,
       isSelesai: Boolean(input.isSelesai),
       kadaluarsaPada: kadaluarsaDate,
-      dibuatOlehId: session?.user?.id!,
+      dibuatOlehId: session.user.id,
     };
 
     if (input.targetUserId) {
@@ -356,8 +360,10 @@ export async function createNotification(input: CreateNotificationInput) {
     revalidatePath("/kelola-notifikasi");
     return { success: true, data: newNotif };
   } catch (error: any) {
-    console.error("Error createNotification:", error);
-    return { success: false, error: error.message || "Gagal membuat notifikasi" };
+    return {
+      success: false,
+      error: sanitizeActionError("notification.createNotification", error, "Gagal membuat notifikasi"),
+    };
   }
 }
 
@@ -369,15 +375,7 @@ export async function updateNotification(
   input: CreateNotificationInput
 ) {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return {
-        success: false,
-        error: "Akses ditolak: Hanya Admin dan Super Admin yang dapat mengubah notifikasi",
-      };
-    }
+    await requireAdminOrSuper();
 
     if (!input.judul || input.judul.trim().length < 3) {
       return { success: false, error: "Judul notifikasi minimal 3 karakter" };
@@ -421,6 +419,14 @@ export async function updateNotification(
       }
     }
 
+    let safeTautanUrl: string | null = null;
+    if (input.tautanUrl && input.tautanUrl.trim()) {
+      safeTautanUrl = sanitizeSafeUrl(input.tautanUrl.trim(), { allowRelative: true });
+      if (!safeTautanUrl) {
+        return { success: false, error: "Format tautan URL tidak valid atau tidak diizinkan" };
+      }
+    }
+
     const updateData: any = {
       tipe: input.tipe,
       targetTipe: input.targetTipe,
@@ -429,7 +435,7 @@ export async function updateNotification(
       judul: input.judul.trim(),
       pesan: input.pesan.trim(),
       urgensi: input.urgensi || "PENTING",
-      tautanUrl: input.tautanUrl && input.tautanUrl.trim() ? formatExternalUrl(input.tautanUrl.trim()) : null,
+      tautanUrl: safeTautanUrl,
       isSelesai: typeof input.isSelesai === "boolean" ? input.isSelesai : false,
       kadaluarsaPada: kadaluarsaDate,
     };
@@ -448,8 +454,10 @@ export async function updateNotification(
     revalidatePath("/kelola-notifikasi");
     return { success: true, data: updated };
   } catch (error: any) {
-    console.error("Error updateNotification:", error);
-    return { success: false, error: error.message || "Gagal memperbarui notifikasi" };
+    return {
+      success: false,
+      error: sanitizeActionError("notification.updateNotification", error, "Gagal memperbarui notifikasi"),
+    };
   }
 }
 
@@ -462,11 +470,7 @@ export async function getNotificationManagementList(): Promise<{
   error?: string;
 }> {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return { success: false, error: "Akses ditolak" };
-    }
+    await requireAdminOrSuper();
 
     const db = prisma as any;
     if (!db.notification) {
@@ -526,11 +530,7 @@ export async function getNotificationManagementList(): Promise<{
  */
 export async function deleteNotification(notificationId: string) {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return { success: false, error: "Akses ditolak" };
-    }
+    await requireAdminOrSuper();
 
     const db = prisma as any;
     if (!db.notification) {
@@ -544,8 +544,10 @@ export async function deleteNotification(notificationId: string) {
     revalidatePath("/kelola-notifikasi");
     return { success: true };
   } catch (error: any) {
-    console.error("Error deleteNotification:", error);
-    return { success: false, error: error.message || "Gagal menghapus notifikasi" };
+    return {
+      success: false,
+      error: sanitizeActionError("notification.deleteNotification", error, "Gagal menghapus notifikasi"),
+    };
   }
 }
 
@@ -554,11 +556,7 @@ export async function deleteNotification(notificationId: string) {
  */
 export async function toggleNotificationStatus(notificationId: string, isSelesai: boolean) {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return { success: false, error: "Akses ditolak" };
-    }
+    await requireAdminOrSuper();
 
     const db = prisma as any;
     if (!db.notification) {
@@ -573,8 +571,10 @@ export async function toggleNotificationStatus(notificationId: string, isSelesai
     revalidatePath("/kelola-notifikasi");
     return { success: true, data: updated };
   } catch (error: any) {
-    console.error("Error toggleNotificationStatus:", error);
-    return { success: false, error: error.message || "Gagal memperbarui status notifikasi" };
+    return {
+      success: false,
+      error: sanitizeActionError("notification.toggleNotificationStatus", error, "Gagal memperbarui status notifikasi"),
+    };
   }
 }
 
@@ -583,11 +583,7 @@ export async function toggleNotificationStatus(notificationId: string, isSelesai
  */
 export async function getNotificationTargetOptions() {
   try {
-    const session = await auth();
-    const userRole = (session?.user as any)?.role;
-    if (userRole !== "ADMIN" && userRole !== "SUPER_ADMIN") {
-      return { success: false, error: "Akses ditolak" };
-    }
+    await requireAdminOrSuper();
 
     const [dosenUsers, prodis, activeClasses] = await Promise.all([
       prisma.user.findMany({

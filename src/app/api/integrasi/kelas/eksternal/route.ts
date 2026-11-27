@@ -31,7 +31,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { checkIntegrasiAuth, jsonError } from "@/lib/integrasi-auth";
-import { invalidateLaporanCache } from "@/actions/laporan";
+import { clearLaporanMemoryCache } from "@/lib/cache-store";
 import type { ModePembelajaran, Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -312,7 +312,7 @@ export async function POST(req: NextRequest) {
     } catch {
       /* revalidate opsional */
     }
-    await invalidateLaporanCache();
+    await clearLaporanMemoryCache();
   }
 
   return NextResponse.json({

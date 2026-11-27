@@ -11,9 +11,9 @@
 //      lalu memperbarui grid dengan data sesi terbaru.
 
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { requireAdminOrSuper } from "@/lib/action-auth";
+import { sanitizeActionError } from "@/lib/security";
 
-const ROLE_BOLEH = ["SUPER_ADMIN", "ADMIN"];
 /** Permintaan yang masih berjalan lebih muda dari ini dipakai ulang (hindari dobel klik). */
 const REUSE_MS = 3 * 60 * 1000;
 
@@ -26,23 +26,16 @@ export interface HasilCekEdlink {
   dosenBaru?: Array<{ nama: string; nidn: string | null }>;
 }
 
-async function cekAkses() {
-  const session = await auth();
-  const user = session?.user as { id?: string; role?: string } | undefined;
-  if (!user?.id) return { ok: false as const, error: "Sesi login berakhir, silakan login ulang" };
-  if (!ROLE_BOLEH.includes(user.role || "")) {
-    return { ok: false as const, error: "Hanya Admin CDU yang dapat menjalankan cek Edlink" };
-  }
-  return { ok: true as const, userId: user.id };
-}
-
 export async function mintaCekEdlink(kelasId: string) {
   try {
-    const akses = await cekAkses();
-    if (!akses.ok) return { success: false, error: akses.error };
+    const session = await requireAdminOrSuper();
+
+    if (!kelasId || typeof kelasId !== "string" || kelasId.trim().length > 64) {
+      return { success: false, error: "ID kelas tidak valid" };
+    }
 
     const kelas = await prisma.kelas.findUnique({
-      where: { id: kelasId },
+      where: { id: kelasId.trim() },
       select: { id: true, edlinkGroupId: true, sumberLms: true, externalId: true },
     });
     if (!kelas) return { success: false, error: "Kelas tidak ditemukan" };
@@ -58,7 +51,7 @@ export async function mintaCekEdlink(kelasId: string) {
 
     const berjalan = await prisma.edlinkCekRequest.findFirst({
       where: {
-        kelasId,
+        kelasId: kelas.id,
         status: { in: ["PENDING", "PROSES"] },
         createdAt: { gte: new Date(Date.now() - REUSE_MS) },
       },
@@ -68,22 +61,28 @@ export async function mintaCekEdlink(kelasId: string) {
     if (berjalan) return { success: true, requestId: berjalan.id };
 
     const req = await prisma.edlinkCekRequest.create({
-      data: { kelasId, dimintaOlehId: akses.userId },
+      data: { kelasId: kelas.id, dimintaOlehId: session.user.id },
       select: { id: true },
     });
     return { success: true, requestId: req.id };
   } catch (error: unknown) {
-    return { success: false, error: error instanceof Error ? error.message : "Gagal membuat permintaan cek" };
+    return {
+      success: false,
+      error: sanitizeActionError("edlinkCek.mintaCekEdlink", error, "Gagal membuat permintaan cek"),
+    };
   }
 }
 
 export async function getStatusCekEdlink(requestId: string) {
   try {
-    const akses = await cekAkses();
-    if (!akses.ok) return { success: false, error: akses.error };
+    await requireAdminOrSuper();
+
+    if (!requestId || typeof requestId !== "string" || requestId.trim().length > 64) {
+      return { success: false, error: "ID permintaan cek tidak valid" };
+    }
 
     const req = await prisma.edlinkCekRequest.findUnique({
-      where: { id: requestId },
+      where: { id: requestId.trim() },
       select: {
         id: true,
         kelasId: true,
@@ -139,6 +138,9 @@ export async function getStatusCekEdlink(requestId: string) {
       },
     };
   } catch (error: unknown) {
-    return { success: false, error: error instanceof Error ? error.message : "Gagal memuat status cek" };
+    return {
+      success: false,
+      error: sanitizeActionError("edlinkCek.getStatusCekEdlink", error, "Gagal memuat status cek"),
+    };
   }
 }

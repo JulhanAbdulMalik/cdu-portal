@@ -6,15 +6,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
+import { sanitizeWorkbookCells } from "@/lib/excel-export-utils";
+import {
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+} from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
+    const session = await getVerifiedSession();
+    if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (session.user.role !== "SUPER_ADMIN") {
+      return NextResponse.json(
+        { error: "Forbidden. Hanya Super Admin yang diizinkan mengekspor Master Dosen." },
+        { status: 403 }
+      );
     }
 
     const { searchParams } = new URL(request.url);
@@ -259,10 +270,14 @@ export async function GET(request: NextRequest) {
       { width: 34 }, // H: Homebase Program Studi
     ];
 
-    // Buat Buffer & Kirim Response
+    // Sanitasi formula injection & header Content-Disposition
+    sanitizeWorkbookCells(workbook);
     const buffer = await workbook.xlsx.writeBuffer();
     const cleanKode = selectedProdiKode.replace(/[^a-zA-Z0-9]/g, "_");
-    const filename = `Master_Dosen_${cleanKode}_${new Date().toISOString().split("T")[0]}.xlsx`;
+    const filename = sanitizeContentDispositionFilename(
+      `Master_Dosen_${cleanKode}_${new Date().toISOString().split("T")[0]}.xlsx`,
+      "Master_Dosen.xlsx"
+    );
 
     return new NextResponse(buffer, {
       status: 200,
@@ -272,9 +287,8 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error("Export master dosen error:", error);
     return NextResponse.json(
-      { error: error.message || "Gagal mengexport data master dosen" },
+      { error: sanitizeActionError("export.masterDosen", error, "Gagal mengexport data master dosen") },
       { status: 500 }
     );
   }

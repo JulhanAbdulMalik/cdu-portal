@@ -3,31 +3,43 @@
 // Server Actions untuk Rekapitulasi Monitoring, Laporan Dosen & Laporan Prodi (3-Pillar & Mode-Aware)
 
 import { prisma } from "@/lib/prisma";
-import { Prisma } from "@prisma/client";
-import { auth } from "@/lib/auth";
+import type { ModePembelajaran, Prisma } from "@prisma/client";
+import {
+  requireAuth,
+  requireAdminOrSuper,
+  resolveScopedProdiFilter,
+} from "@/lib/action-auth";
+import {
+  laporanCacheStore,
+  inFlightLaporanRequests,
+  clearLaporanMemoryCache,
+} from "@/lib/cache-store";
+import { sanitizeActionError } from "@/lib/security";
 import { calculateSessionPillars, calculateClassSummary } from "@/lib/score-calculator";
 import {
-  getWeekDates,
   getEstimatedSessionDate,
   getCurrentActiveSessionNumber,
   DEFAULT_SEMESTER_START_DATE,
 } from "@/lib/utils";
 
+type HariLiburRange = {
+  tanggalMulai: Date | string;
+  tanggalSelesai: Date | string;
+};
+
+type SemesterWithOptionalLibur = {
+  hariLibur?: HariLiburRange[];
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // SMART IN-MEMORY CACHE STORE DENGAN SINGLE-FLIGHT PATTERN (PROMISE COALESCING)
 // ─────────────────────────────────────────────────────────────────────────────
-interface CacheEntry<T> {
-  data: T;
-  timestamp: number;
-}
-
 // TTL 5 menit (300.000 ms) - hemat beban server CPU di jam sibuk & data rekap semester tetap konsisten
 const LAPORAN_CACHE_TTL_MS = 5 * 60 * 1000;
-const laporanCacheStore = new Map<string, CacheEntry<any>>();
-const inFlightLaporanRequests = new Map<string, Promise<any>>();
 
 export async function invalidateLaporanCache(): Promise<void> {
-  laporanCacheStore.clear();
+  await requireAdminOrSuper();
+  clearLaporanMemoryCache();
 }
 
 function getLaporanFromCache<T>(key: string): T | null {
@@ -193,18 +205,49 @@ export interface RekapLaporanResultData {
 export async function getRekapLaporan(
   semesterId?: string,
   prodiId?: string,
-  allowedProdiIds?: string[]
+  _callerAllowedProdiIds?: string[]
 ): Promise<{ success: boolean; data?: RekapLaporanResultData; error?: string }> {
   try {
+    void _callerAllowedProdiIds;
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session, prodiId);
+    const allowedProdiIds = scope.isDosen ? scope.allowedProdiIds : undefined;
+
     let targetSemId = semesterId;
     if (!targetSemId) {
       const activeSem = await prisma.semester.findFirst({ where: { aktif: true }, select: { id: true } });
       targetSemId = activeSem?.id || "NONE";
     }
 
+    if (scope.emptyScope) {
+      const allSemesters = await prisma.semester.findMany({
+        orderBy: [{ tahunAkademik: "desc" }, { periode: "asc" }],
+      });
+      const activeSemester =
+        allSemesters.find((s) => s.id === targetSemId) ||
+        allSemesters.find((s) => s.aktif) ||
+        allSemesters[0];
+      return {
+        success: true,
+        data: {
+          rekapList: [],
+          semesters: allSemesters,
+          prodiList: [],
+          activeSemesterId: activeSemester?.id || allSemesters[0]?.id || "",
+          currentActiveSesi: activeSemester
+            ? getCurrentActiveSessionNumber(
+                activeSemester.tanggalMulai ?? DEFAULT_SEMESTER_START_DATE,
+                new Date(),
+                []
+              )
+            : 1,
+        },
+      };
+    }
+
     const isRestricted = Boolean(allowedProdiIds && allowedProdiIds.length > 0);
     const sortedAllowed = allowedProdiIds ? [...allowedProdiIds].sort().join(",") : "";
-    const cacheKey = `rekap_${targetSemId}_${prodiId || "ALL"}_${sortedAllowed}`;
+    const cacheKey = `rekap_${targetSemId}_${prodiId || "ALL"}_${scope.isDosen ? "DOSEN" : "ADMIN"}_${sortedAllowed}`;
 
     const responseData = await fetchWithSingleFlightCache<RekapLaporanResultData>(cacheKey, async () => {
       // Optimasi Waterfall: Ambil allSemesters dan allProdi secara paralel
@@ -228,7 +271,7 @@ export async function getRekapLaporan(
       ? rawAllProdi.filter((p) => allowedProdiIds!.includes(p.id))
       : rawAllProdi;
 
-    let prodiWhere: any = {};
+    let prodiWhere: Prisma.MataKuliahWhereInput = {};
     if (isRestricted) {
       if (prodiId && prodiId !== "ALL" && allowedProdiIds!.includes(prodiId)) {
         prodiWhere = { prodiId };
@@ -329,13 +372,14 @@ export async function getRekapLaporan(
       : DEFAULT_SEMESTER_START_DATE;
     const currentActiveSesi = getCurrentActiveSessionNumber(
       semStartStr,
-      (activeSemester as any)?.hariLibur
+      (activeSemester as SemesterWithOptionalLibur | undefined)?.hariLibur
     );
 
     const summaries: ClassRekapSummary[] = rawClasses.map((cls) => {
+      const modePembelajaran = cls.modePembelajaran as "DARING" | "LURING" | "BIMBINGAN";
       const summary = calculateClassSummary(
-        cls.monitoringSesi as any,
-        cls.modePembelajaran as any,
+        cls.monitoringSesi,
+        modePembelajaran,
         currentActiveSesi
       );
 
@@ -358,7 +402,7 @@ export async function getRekapLaporan(
               id: subDosen.id,
               nama: subDosen.nama,
               nidn: subDosen.nidn ?? null,
-              statusPengajar: s.statusPengajar as any,
+              statusPengajar: s.statusPengajar as DosenPengajarPeran["statusPengajar"],
               sesiList: [s.nomorSesi],
               catatan: s.catatanGantiDosen,
             });
@@ -376,7 +420,7 @@ export async function getRekapLaporan(
       const isSplitPengajar = dosenPengajarList.length > 1;
 
       const processedSesi: SesiRekapItem[] = cls.monitoringSesi.map((s) => {
-        const pilar = calculateSessionPillars(s, cls.modePembelajaran as any);
+        const pilar = calculateSessionPillars(s, modePembelajaran);
 
         return {
           nomorSesi: s.nomorSesi,
@@ -400,7 +444,7 @@ export async function getRekapLaporan(
                 prodi: s.dosenPengajar.prodi ?? null,
               }
             : null,
-          statusPengajar: s.statusPengajar as any,
+          statusPengajar: s.statusPengajar as DosenPengajarPeran["statusPengajar"],
           catatanGantiDosen: s.catatanGantiDosen,
         };
       });
@@ -426,7 +470,7 @@ export async function getRekapLaporan(
         semester: cls.semester,
         jadwalHari: cls.jadwalHari,
         jadwalJam: cls.jadwalJam,
-        modePembelajaran: cls.modePembelajaran as any,
+        modePembelajaran,
         sesi: processedSesi,
         dosenPengajarList,
         isSplitPengajar,
@@ -460,8 +504,11 @@ export async function getRekapLaporan(
       success: true,
       data: responseData,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memuat data rekapitulasi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("laporan.getRekapLaporan", error, "Gagal memuat data rekapitulasi"),
+    };
   }
 }
 
@@ -522,17 +569,37 @@ export interface LaporanDosenResultData {
 export async function getLaporanDosen(
   semesterId?: string,
   prodiId?: string,
-  allowedProdiIds?: string[]
+  _callerAllowedProdiIds?: string[]
 ): Promise<{ success: boolean; data?: LaporanDosenResultData; error?: string }> {
   try {
+    void _callerAllowedProdiIds;
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session, prodiId);
+    const allowedProdiIds = scope.isDosen ? scope.allowedProdiIds : undefined;
+
     let targetSemId = semesterId;
     if (!targetSemId) {
       const activeSem = await prisma.semester.findFirst({ where: { aktif: true }, select: { id: true } });
       targetSemId = activeSem?.id || "NONE";
     }
 
+    if (scope.emptyScope) {
+      const allSemesters = await prisma.semester.findMany({
+        orderBy: [{ tahunAkademik: "desc" }, { periode: "asc" }],
+      });
+      return {
+        success: true,
+        data: {
+          dosenReportList: [],
+          semesters: allSemesters,
+          prodiList: [],
+          activeSemesterId: allSemesters.find((s) => s.id === targetSemId)?.id || allSemesters[0]?.id || "",
+        },
+      };
+    }
+
     const sortedAllowed = allowedProdiIds ? [...allowedProdiIds].sort().join(",") : "";
-    const cacheKey = `dosen_${targetSemId}_${prodiId || "ALL"}_${sortedAllowed}`;
+    const cacheKey = `dosen_${targetSemId}_${prodiId || "ALL"}_${scope.isDosen ? "DOSEN" : "ADMIN"}_${sortedAllowed}`;
 
     const responseData = await fetchWithSingleFlightCache<LaporanDosenResultData>(cacheKey, async () => {
       const rekapRes = await getRekapLaporan(semesterId, prodiId, allowedProdiIds);
@@ -540,7 +607,7 @@ export async function getLaporanDosen(
         throw new Error(rekapRes.error || "Gagal memuat data laporan dosen");
       }
 
-    const { rekapList, semesters, prodiList, activeSemesterId, currentActiveSesi = 16 } = rekapRes.data;
+    const { rekapList, semesters, prodiList, activeSemesterId } = rekapRes.data;
 
     // Map dosen: key = dosenId
     const dosenMap = new Map<
@@ -619,7 +686,7 @@ export async function getLaporanDosen(
                 nidn: s.dosenPengajar!.nidn ?? null,
                 prodi: s.dosenPengajar!.prodi || item.mataKuliah.prodi,
               },
-              statusPengajar: s.statusPengajar as any,
+              statusPengajar: s.statusPengajar as NonNullable<SesiRekapItem["statusPengajar"]>,
               sesiList: [s],
             });
           } else {
@@ -681,7 +748,7 @@ export async function getLaporanDosen(
         const persenKehadiran = Math.round((hadirCount / totalSesiBeban) * 1000) / 10;
 
         // 3 Pilar pada beban sesinya (sesi reguler)
-        const isBimbingan = (item.modePembelajaran as any) === "BIMBINGAN";
+        const isBimbingan = item.modePembelajaran === "BIMBINGAN";
         const regularSesi = data.sesiList.filter(
           (s) => s.nomorSesi !== 8 && s.nomorSesi !== 16
         );
@@ -805,8 +872,11 @@ export async function getLaporanDosen(
       success: true,
       data: responseData,
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Gagal memproses laporan dosen" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("laporan.getLaporanDosen", error, "Gagal memproses laporan dosen"),
+    };
   }
 }
 
@@ -901,11 +971,16 @@ export async function getLaporanProdi(
   semesterId?: string,
   startDate?: string,
   endDate?: string,
-  allowedProdiIds?: string[],
+  _callerAllowedProdiIds?: string[],
   sesiNumber?: number,
   jenisKelas?: string
 ): Promise<LaporanProdiResponse> {
   try {
+    void _callerAllowedProdiIds;
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session);
+    const allowedProdiIds = scope.isDosen ? scope.allowedProdiIds : undefined;
+
     const isSesiMode = Boolean(sesiNumber && sesiNumber >= 1 && sesiNumber <= 16);
     const targetSesi = isSesiMode ? (sesiNumber as number) : null;
     const isAllTime = !isSesiMode && !startDate && !endDate;
@@ -922,6 +997,32 @@ export async function getLaporanProdi(
           ? "BIMBINGAN"
           : null
         : null;
+
+    if (scope.emptyScope) {
+      const allSemesters = await prisma.semester.findMany({
+        orderBy: [{ tahunAkademik: "desc" }, { periode: "asc" }],
+      });
+      const activeSemester = allSemesters.find((s) => s.aktif) || allSemesters[0];
+      return {
+        success: true,
+        data: {
+          prodiReportList: [],
+          semesters: allSemesters,
+          activeSemesterId: semesterId || activeSemester?.id || "",
+          currentActiveSesi: 1,
+          summary: {
+            totalProdi: 0,
+            totalKelasSemua: 0,
+            totalDosenSemua: 0,
+            totalSesiRentangSemua: 0,
+            avgKehadiranRentangSemua: 0,
+            avgKontenRentangSemua: 0,
+            totalConfRentangSemua: 0,
+            totalGantiHariRentangSemua: 0,
+          },
+        },
+      };
+    }
 
     const isRestricted = Boolean(allowedProdiIds && allowedProdiIds.length > 0);
 
@@ -966,7 +1067,7 @@ export async function getLaporanProdi(
       where: {
         ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
         ...(isRestricted ? { mataKuliah: { prodiId: { in: allowedProdiIds! } } } : {}),
-        ...(normalizedJenisKelas ? { modePembelajaran: normalizedJenisKelas as any } : {}),
+        ...(normalizedJenisKelas ? { modePembelajaran: normalizedJenisKelas as ModePembelajaran } : {}),
       },
       select: {
         id: true,
@@ -1035,7 +1136,7 @@ export async function getLaporanProdi(
       nomorSesi: number,
       jadwalHari?: string | null,
       semStartStr: string = DEFAULT_SEMESTER_START_DATE,
-      hariLibur: any = []
+      hariLibur: HariLiburRange[] = []
     ): { defDateStr: string | null; estimatedDate: Date } {
       const day = (jadwalHari || "Senin").toUpperCase().trim();
       const cacheKey = `${semStartStr}_${day}_${nomorSesi}`;
@@ -1051,7 +1152,38 @@ export async function getLaporanProdi(
       return cached;
     }
 
-    const prodiMap = new Map<string, any>();
+    interface ProdiAccumulator {
+      id: string;
+      nama: string;
+      kode: string;
+      fakultasNama?: string;
+      totalKelas: number;
+      totalKelasNonBimbingan: number;
+      totalDosen: number;
+      totalSesiRentang: number;
+      totalHadirRentang: number;
+      totalHadirTdkLengkapRentang: number;
+      totalAlphaRentang: number;
+      totalBelumDiisiRentang: number;
+      totalGantiHariRentang: number;
+      totalRegularSesiRentang: number;
+      totalSkor3PilarRentang: number;
+      totalPilar1Rentang: number;
+      totalPilar2Rentang: number;
+      totalPilar3Rentang: number;
+      totalConfRentang: number;
+      dosenIdsRentang: Set<string>;
+      dosenSemesterIds: Set<string>;
+      kelasIdsRentang: Set<string>;
+      kendalaList: KendalaKehadiranItem[];
+      totalHadirSemester: number;
+      totalAlphaSemester: number;
+      totalSkor3PilarSemester: number;
+      maxSkor3PilarSemester: number;
+      maxSkor3PilarRentang: number;
+    }
+
+    const prodiMap = new Map<string, ProdiAccumulator>();
 
     for (const p of allProdi) {
       prodiMap.set(p.id, {
@@ -1092,20 +1224,21 @@ export async function getLaporanProdi(
 
     for (const cls of rawClasses) {
       const prodiId = cls.mataKuliah.prodiId;
-      if (!prodiMap.has(prodiId)) continue;
       const entry = prodiMap.get(prodiId);
+      if (!entry) continue;
       entry.totalKelas++;
       entry.dosenSemesterIds.add(cls.dosen.id);
       if (cls.dosen2?.id) {
         entry.dosenSemesterIds.add(cls.dosen2.id);
       }
 
-      const isBimbingan = (cls.modePembelajaran as any) === "BIMBINGAN";
+      const modePembelajaran = cls.modePembelajaran as "DARING" | "LURING" | "BIMBINGAN";
+      const isBimbingan = modePembelajaran === "BIMBINGAN";
       if (!isBimbingan) {
         entry.totalKelasNonBimbingan++;
       }
 
-      const classSummary = calculateClassSummary(cls.monitoringSesi as any, cls.modePembelajaran as any);
+      const classSummary = calculateClassSummary(cls.monitoringSesi, modePembelajaran);
       entry.totalHadirSemester += classSummary.totalHadir;
       entry.totalAlphaSemester += classSummary.totalAlpha;
       if (!isBimbingan) {
@@ -1134,7 +1267,7 @@ export async function getLaporanProdi(
           s.nomorSesi,
           cls.jadwalHari,
           semStartStr,
-          (cls.semester as any)?.hariLibur
+          cls.semester?.hariLibur
         );
 
         if (isSesiMode) {
@@ -1258,7 +1391,7 @@ export async function getLaporanProdi(
             }
           }
 
-          const pilar = calculateSessionPillars(s, cls.modePembelajaran as any);
+          const pilar = calculateSessionPillars(s, modePembelajaran);
           if (!isBimbingan && !pilar.isExam) {
             entry.totalRegularSesiRentang++;
             if (pilar.score !== null) {
@@ -1277,7 +1410,6 @@ export async function getLaporanProdi(
 
     let globalTotalSesiRentang = 0;
     let globalTotalHadirRentang = 0;
-    let globalTotalRegularSesiRentang = 0;
     let globalTotalSkor3PilarRentang = 0;
     let globalMaxSkor3PilarRentang = 0;
     let globalTotalConfRentang = 0;
@@ -1331,7 +1463,6 @@ export async function getLaporanProdi(
 
       globalTotalSesiRentang += p.totalSesiRentang;
       globalTotalHadirRentang += p.totalHadirRentang + p.totalHadirTdkLengkapRentang;
-      globalTotalRegularSesiRentang += p.totalRegularSesiRentang;
       globalTotalSkor3PilarRentang += p.totalSkor3PilarRentang;
       globalMaxSkor3PilarRentang += p.maxSkor3PilarRentang;
       globalTotalConfRentang += p.totalConfRentang;
@@ -1414,9 +1545,11 @@ export async function getLaporanProdi(
       success: true,
       data: responseData,
     };
-  } catch (error: any) {
-    console.error("getLaporanProdi error:", error);
-    return { success: false, error: error.message || "Gagal memproses laporan prodi" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("laporan.getLaporanProdi", error, "Gagal memproses laporan prodi"),
+    };
   }
 }
 
@@ -1434,14 +1567,6 @@ const FAKULTAS_ABBREVIATIONS: Record<string, string> = {
   "Fakultas Keguruan dan Ilmu Pendidikan": "FKIP",
   "Fakultas Ilmu Sosial dan Ilmu Politik": "FISIP",
 };
-
-function getFakultasAbbr(nama: string): string {
-  if (FAKULTAS_ABBREVIATIONS[nama]) return FAKULTAS_ABBREVIATIONS[nama];
-  const cleaned = nama.replace(/Fakultas/i, "").replace(/dan|ilmu/gi, "").trim();
-  const words = cleaned.split(/\s+/).filter(Boolean);
-  const acronym = words.map((w) => w[0]?.toUpperCase() || "").join("");
-  return acronym ? `F${acronym}` : "FAK";
-}
 
 export interface FakultasProdiBreakdownItem {
   id: string;
@@ -1541,22 +1666,17 @@ export async function getLaporanFakultas(
   semesterId?: string,
   startDate?: string,
   endDate?: string,
-  allowedProdiIds?: string[],
+  _callerAllowedProdiIds?: string[],
   sesiNumber?: number,
   jenisKelas?: string
 ): Promise<LaporanFakultasResponse> {
   try {
-    const session = await auth();
-    if ((session?.user as any)?.role === "DOSEN") {
-      return {
-        success: false,
-        error: "Akses ditolak. Laporan tingkat Fakultas hanya dapat diakses oleh Admin QAU atau Super Admin.",
-      };
-    }
+    void _callerAllowedProdiIds;
+    await requireAdminOrSuper();
+    const allowedProdiIds: string[] | undefined = undefined;
 
     const isSesiMode = Boolean(sesiNumber && sesiNumber >= 1 && sesiNumber <= 16);
     const targetSesi = isSesiMode ? (sesiNumber as number) : null;
-    const isAllTime = !isSesiMode && !startDate && !endDate;
     const targetStartDate = !isSesiMode ? (startDate || "") : "";
     const targetEndDate = !isSesiMode ? (endDate || "") : "";
 
@@ -1624,7 +1744,6 @@ export async function getLaporanFakultas(
 
       let globalTotalSesiRentang = 0;
       let globalTotalHadirRentang = 0;
-      let globalTotalRegularSesiRentang = 0;
       let globalTotalSkor3PilarRentang = 0;
       let globalMaxSkor3PilarRentang = 0;
       let globalTotalConfRentang = 0;
@@ -1719,7 +1838,6 @@ export async function getLaporanFakultas(
 
         globalTotalSesiRentang += totalSesiRentang;
         globalTotalHadirRentang += (totalHadirRentang + totalHadirTdkLengkapRentang);
-        globalTotalRegularSesiRentang += totalRegularSesiRentang;
         globalTotalSkor3PilarRentang += totalSkor3PilarRentang;
         globalMaxSkor3PilarRentang += maxSkor3PilarRentang;
         globalTotalConfRentang += totalConfRentang;
@@ -1813,9 +1931,11 @@ export async function getLaporanFakultas(
       success: true,
       data: responseData,
     };
-  } catch (error: any) {
-    console.error("getLaporanFakultas error:", error);
-    return { success: false, error: error.message || "Gagal memproses laporan fakultas" };
+  } catch (error: unknown) {
+    return {
+      success: false,
+      error: sanitizeActionError("laporan.getLaporanFakultas", error, "Gagal memproses laporan fakultas"),
+    };
   }
 }
 

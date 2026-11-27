@@ -6,6 +6,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { formatExternalUrl } from "@/lib/utils";
 import {
   AlertCircle,
   CheckCircle2,
@@ -1298,17 +1299,22 @@ export default function LaporCduClient({
                   </div>
                 </div>
 
-                {selectedItem.tautanBukti && (
-                  <a
-                    href={selectedItem.tautanBukti}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors"
-                  >
-                    <ExternalLink size={12} />
-                    <span>Buka Tautan Bukti</span>
-                  </a>
-                )}
+                {(() => {
+                  const safeBuktiUrl = selectedItem.tautanBukti
+                    ? formatExternalUrl(selectedItem.tautanBukti)
+                    : "";
+                  return safeBuktiUrl ? (
+                    <a
+                      href={safeBuktiUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Buka Tautan Bukti</span>
+                    </a>
+                  ) : null;
+                })()}
               </div>
 
               <div className="bg-white rounded-lg p-3 border border-slate-200/80 text-xs text-slate-800 leading-relaxed font-normal whitespace-pre-wrap shadow-2xs">

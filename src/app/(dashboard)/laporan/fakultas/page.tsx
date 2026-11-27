@@ -3,8 +3,9 @@
 
 import { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AlertCircle, ArrowLeft } from "lucide-react";
-import { auth } from "@/lib/auth";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getLaporanFakultas } from "@/actions/laporan";
 import { getWeekDates } from "@/lib/utils";
 import LaporanFakultasClient from "./LaporanFakultasClient";
@@ -30,12 +31,15 @@ interface LaporanFakultasPageProps {
 export default async function LaporanFakultasPage({
   searchParams,
 }: LaporanFakultasPageProps) {
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const isDosen = userRole === "DOSEN";
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  const userRole = session.user.role;
+  const isPrivileged = userRole === "ADMIN" || userRole === "SUPER_ADMIN";
 
   // Proteksi Akses: Halaman Laporan Fakultas dikhususkan untuk SUPER_ADMIN & ADMIN (QAU)
-  if (isDosen) {
+  if (!isPrivileged) {
     return (
       <div className="max-w-xl mx-auto my-16 p-8 bg-white rounded-2xl border border-slate-200 shadow-sm text-center">
         <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-3">

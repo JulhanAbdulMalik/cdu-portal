@@ -5,7 +5,8 @@ import Sidebar from "@/components/layout/Sidebar";
 import Header from "@/components/layout/Header";
 import { SidebarProvider } from "@/components/layout/SidebarContext";
 import LoginAnnouncementModal from "@/components/notification/LoginAnnouncementModal";
-import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { prisma } from "@/lib/prisma";
 
 export default async function DashboardLayout({
@@ -13,8 +14,12 @@ export default async function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const session = await auth();
-  let userProdis: { id: string; nama: string; kode: string }[] = [];
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  const userProdis: { id: string; nama: string; kode: string }[] =
+    session.user.role === "DOSEN" ? session.user.prodis : [];
   let activeSemester: {
     id: string;
     tahunAkademik: string;
@@ -22,26 +27,10 @@ export default async function DashboardLayout({
   } | null = null;
 
   try {
-    const [dbUser, sem] = await Promise.all([
-      session?.user?.id && (session.user as any).role === "DOSEN"
-        ? prisma.user.findUnique({
-            where: { id: session.user.id },
-            select: {
-              prodis: {
-                select: { id: true, nama: true, kode: true },
-              },
-            },
-          })
-        : null,
-      prisma.semester.findFirst({
-        where: { aktif: true },
-        select: { id: true, tahunAkademik: true, periode: true },
-      }),
-    ]);
-
-    if (dbUser?.prodis) {
-      userProdis = dbUser.prodis;
-    }
+    const sem = await prisma.semester.findFirst({
+      where: { aktif: true },
+      select: { id: true, tahunAkademik: true, periode: true },
+    });
 
     if (sem) {
       activeSemester = sem;
@@ -52,7 +41,7 @@ export default async function DashboardLayout({
       });
     }
   } catch (err) {
-    console.error("Error fetching layout data (user prodis & active semester):", err);
+    console.error("Error fetching layout data (active semester):", err);
   }
 
   return (

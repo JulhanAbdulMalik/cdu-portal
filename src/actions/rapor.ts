@@ -27,7 +27,18 @@ import {
   analyzeRaporWithGemini,
   GeminiRaporAnalysisResult,
 } from "@/lib/gemini-rapor-analyzer";
-import { auth } from "@/lib/auth";
+import {
+  requireAuth,
+  requireAdminOrSuper,
+  resolveScopedProdiFilter,
+} from "@/lib/action-auth";
+import {
+  checkRateLimit,
+  isValidPdfBuffer,
+  sanitizeActionError,
+  sanitizeContentDispositionFilename,
+  sanitizeSignatureImageUrl,
+} from "@/lib/security";
 import { sendRaporDosenEmail } from "@/lib/mailer";
 import {
   parseTridharmaExcelBuffer,
@@ -44,6 +55,8 @@ import {
 
 export async function getRaporConfig(semesterId: string): Promise<RaporConfigData> {
   try {
+    await requireAuth();
+
     const config = await prisma.raporDosenConfig.findUnique({
       where: { semesterId },
     });
@@ -63,7 +76,7 @@ export async function getRaporConfig(semesterId: string): Promise<RaporConfigDat
       nidnPejabat: config.nidnPejabat ?? DEFAULT_RAPOR_CONFIG.nidnPejabat,
       jabatanPejabat: config.jabatanPejabat ?? DEFAULT_RAPOR_CONFIG.jabatanPejabat,
       kotaTerbit: config.kotaTerbit ?? DEFAULT_RAPOR_CONFIG.kotaTerbit,
-      ttdImageUrl: config.ttdImageUrl ?? DEFAULT_RAPOR_CONFIG.ttdImageUrl,
+      ttdImageUrl: sanitizeSignatureImageUrl(config.ttdImageUrl) ?? DEFAULT_RAPOR_CONFIG.ttdImageUrl,
       showTtdDigital: config.showTtdDigital ?? DEFAULT_RAPOR_CONFIG.showTtdDigital,
     };
   } catch (error) {
@@ -77,9 +90,22 @@ export async function saveRaporConfig(
   payload: Partial<RaporConfigData>
 ): Promise<{ success: boolean; data?: RaporConfigData; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Konfigurasi bobot & pengesahan hanya dapat diatur oleh Admin QAU atau Super Admin." };
+    await requireAdminOrSuper();
+
+    const safeTtdImageUrl =
+      payload.ttdImageUrl !== undefined
+        ? sanitizeSignatureImageUrl(payload.ttdImageUrl)
+        : DEFAULT_RAPOR_CONFIG.ttdImageUrl;
+
+    if (
+      payload.ttdImageUrl &&
+      payload.ttdImageUrl.trim().length > 0 &&
+      !safeTtdImageUrl
+    ) {
+      return {
+        success: false,
+        error: "URL atau data gambar tanda tangan tidak valid (gunakan gambar PNG/JPG/WebP aman).",
+      };
     }
 
     const configData = {
@@ -93,7 +119,7 @@ export async function saveRaporConfig(
       nidnPejabat: payload.nidnPejabat !== undefined ? payload.nidnPejabat : DEFAULT_RAPOR_CONFIG.nidnPejabat,
       jabatanPejabat: payload.jabatanPejabat !== undefined ? payload.jabatanPejabat : DEFAULT_RAPOR_CONFIG.jabatanPejabat,
       kotaTerbit: payload.kotaTerbit !== undefined ? payload.kotaTerbit : DEFAULT_RAPOR_CONFIG.kotaTerbit,
-      ttdImageUrl: payload.ttdImageUrl !== undefined ? payload.ttdImageUrl : DEFAULT_RAPOR_CONFIG.ttdImageUrl,
+      ttdImageUrl: safeTtdImageUrl,
       showTtdDigital: payload.showTtdDigital !== undefined ? payload.showTtdDigital : DEFAULT_RAPOR_CONFIG.showTtdDigital,
     };
 
@@ -194,12 +220,18 @@ export async function getLecturerMonitoringStats(
   dosenId: string,
   semesterId: string
 ): Promise<LecturerMonitoringStats> {
+  const session = await requireAuth();
+  const scope = resolveScopedProdiFilter(session);
+
   const dosen = await prisma.dosen.findUnique({
     where: { id: dosenId },
-    select: { id: true, nama: true, nidn: true, nip: true },
+    select: { id: true, nama: true, nidn: true, nip: true, prodiId: true },
   });
 
-  if (!dosen) {
+  if (
+    !dosen ||
+    (scope.isDosen && (scope.emptyScope || !scope.allowedProdiIds?.includes(dosen.prodiId)))
+  ) {
     return {
       totalKelas: 0,
       totalSesiHadirSemua: 0,
@@ -393,6 +425,9 @@ export async function getRaporDosenList(filters?: {
   error?: string;
 }> {
   try {
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session, filters?.prodiId);
+
     // 1. Dapatkan semester aktif jika tidak difilter
     const allSemesters = await prisma.semester.findMany({
       orderBy: [{ tahunAkademik: "desc" }, { periode: "desc" }],
@@ -412,16 +447,23 @@ export async function getRaporDosenList(filters?: {
     const currentSemester = allSemesters.find((s) => s.id === targetSemesterId)!;
     const config = await getRaporConfig(targetSemesterId);
 
-    // 2. Ambil daftar prodi untuk filter dropdown
+    // 2. Ambil daftar prodi sesuai hak akses prodi
     const prodiList = await prisma.prodi.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        ...(scope.isDosen ? { id: { in: scope.allowedProdiIds ?? [] } } : {}),
+      },
       select: { id: true, nama: true, kode: true },
       orderBy: { nama: "asc" },
     });
 
     // 3. Query dosen yang mengajar di semester ini atau seluruh dosen prodi
     const dosenWhere: any = {};
-    if (filters?.prodiId && filters.prodiId !== "ALL") {
+    if (scope.isDosen) {
+      dosenWhere.prodiId = scope.effectiveProdiId
+        ? scope.effectiveProdiId
+        : { in: scope.allowedProdiIds ?? [] };
+    } else if (filters?.prodiId && filters.prodiId !== "ALL") {
       dosenWhere.prodiId = filters.prodiId;
     }
     if (filters?.search) {
@@ -688,6 +730,9 @@ export async function getRaporDosenDetail(
   semesterId?: string
 ): Promise<{ success: boolean; data?: RaporDosenDetailData; error?: string }> {
   try {
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session);
+
     const dosen = await prisma.dosen.findUnique({
       where: { id: dosenId },
       include: { prodi: true },
@@ -695,6 +740,16 @@ export async function getRaporDosenDetail(
 
     if (!dosen) {
       return { success: false, error: "Dosen tidak ditemukan" };
+    }
+
+    if (
+      scope.isDosen &&
+      (scope.emptyScope || !scope.allowedProdiIds?.includes(dosen.prodiId))
+    ) {
+      return {
+        success: false,
+        error: "Akses ditolak. Anda hanya dapat melihat rapor dosen di prodi Anda.",
+      };
     }
 
     let targetSemesterId = semesterId;
@@ -861,7 +916,16 @@ export async function getBatchRaporDosenDetails(
   semesterId?: string
 ): Promise<{ success: boolean; data?: RaporDosenDetailData[]; error?: string }> {
   try {
-    if (!dosenIds || dosenIds.length === 0) {
+    const session = await requireAuth();
+    const scope = resolveScopedProdiFilter(session);
+
+    if (!Array.isArray(dosenIds) || dosenIds.length === 0) {
+      return { success: true, data: [] };
+    }
+    if (dosenIds.length > 500) {
+      return { success: false, error: "Maksimal 500 dosen dalam satu batch cetak/unduh." };
+    }
+    if (scope.emptyScope) {
       return { success: true, data: [] };
     }
 
@@ -889,9 +953,12 @@ export async function getBatchRaporDosenDetails(
       return { success: false, error: "Semester tidak ditemukan" };
     }
 
-    // 2. Ambil seluruh data Dosen beserta Prodi dalam 1 bulk query
+    // 2. Ambil seluruh data Dosen beserta Prodi dalam 1 bulk query (terbatasi prodi untuk DOSEN)
     const dosens = await prisma.dosen.findMany({
-      where: { id: { in: dosenIds } },
+      where: {
+        id: { in: dosenIds },
+        ...(scope.isDosen ? { prodiId: { in: scope.allowedProdiIds ?? [] } } : {}),
+      },
       include: { prodi: true },
     });
 
@@ -1263,10 +1330,7 @@ export async function saveRaporDosen(
   payload: SaveRaporDosenPayload
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Pengeditan nilai rapor hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     const config = await getRaporConfig(payload.semesterId);
 
@@ -1375,6 +1439,8 @@ export async function syncLecturerFromMonitoring(
   semesterId: string
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
+    await requireAdminOrSuper();
+
     const stats = await getLecturerMonitoringStats(dosenId, semesterId);
     const existing = await prisma.raporDosen.findUnique({
       where: {
@@ -1435,10 +1501,7 @@ export async function syncAllLecturersFromMonitoring(
   semesterId: string
 ): Promise<{ success: boolean; count?: number; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Sinkronisasi data monitoring hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     // 1. Ambil konfigurasi rapor (bobot, target sesi) 1x di awal
     const config = await getRaporConfig(semesterId);
@@ -1768,9 +1831,23 @@ export async function previewSiakadAngketAction(
   autoRunGemini: boolean = true
 ): Promise<{ success: boolean; data?: SiakadPreviewData; error?: string }> {
   try {
+    const session = await requireAdminOrSuper();
+
     const file = formData.get("file") as File;
     if (!file) {
       return { success: false, error: "File SIAKAD tidak ditemukan pada form upload" };
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      return { success: false, error: "Ukuran file SIAKAD maksimal 10MB" };
+    }
+    if (autoRunGemini) {
+      const rl = checkRateLimit(`gemini:${session.user.id}`, 30, 60 * 1000);
+      if (!rl.allowed) {
+        return {
+          success: false,
+          error: `Terlalu banyak permintaan analisis AI. Silakan coba lagi dalam ${rl.retryAfterSeconds} detik.`,
+        };
+      }
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -1954,10 +2031,7 @@ export async function saveSiakadImportAction(
   payload: SaveSiakadImportPayload
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Fitur import angket SIAKAD hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     if (!payload.dosenId || !payload.semesterId) {
       return { success: false, error: "Dosen ID dan Semester ID wajib disertakan" };
@@ -2057,6 +2131,7 @@ export async function importSiakadAngketAction(
   autoRunGemini: boolean = false
 ): Promise<{ success: boolean; data?: ImportSiakadAngketResult; error?: string }> {
   try {
+    await requireAdminOrSuper();
     const previewRes = await previewSiakadAngketAction(formData, semesterId, autoRunGemini);
     if (!previewRes.success || !previewRes.data) {
       return { success: false, error: previewRes.error || "Gagal memproses file angket SIAKAD" };
@@ -2109,9 +2184,13 @@ export async function analyzeRaporWithGeminiAction(
   rekomendasiPerbaikanTexts?: string[]
 ): Promise<{ success: boolean; data?: GeminiRaporAnalysisResult; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Analisis AI Gemini hanya dapat dijalankan oleh Admin QAU atau Super Admin." };
+    const session = await requireAdminOrSuper();
+    const rl = checkRateLimit(`gemini:${session.user.id}`, 30, 60 * 1000);
+    if (!rl.allowed) {
+      return {
+        success: false,
+        error: `Terlalu banyak permintaan analisis AI. Coba lagi dalam ${rl.retryAfterSeconds} detik.`,
+      };
     }
 
     const dosen = await prisma.dosen.findUnique({
@@ -2220,10 +2299,7 @@ export async function deleteRaporDosen(
   semesterId: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Penghapusan data rapor hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     await prisma.raporDosen.delete({
       where: {
@@ -2248,9 +2324,10 @@ export async function batchUpdateStatusRapor(
   status: "DRAFT" | "FINAL"
 ): Promise<{ success: boolean; count?: number; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Validasi status rapor hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
+    await requireAdminOrSuper();
+
+    if (!Array.isArray(dosenIds) || dosenIds.length === 0 || dosenIds.length > 500) {
+      return { success: false, error: "Daftar dosen tidak valid (maksimal 500 per batch)." };
     }
 
     const updated = await prisma.raporDosen.updateMany({
@@ -2282,9 +2359,22 @@ export async function sendRaporDosenEmailAction(payload: {
   pdfFilename: string;
 }): Promise<{ success: boolean; message?: string; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, error: "Akses ditolak. Pengiriman email resmi rapor dosen hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
+    const session = await requireAdminOrSuper();
+
+    const rl = checkRateLimit(`email:${session.user.id}`, 150, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return {
+        success: false,
+        error: `Batas pengiriman email sementara tercapai. Silakan tunggu ${rl.retryAfterSeconds} detik.`,
+      };
+    }
+
+    if (
+      !payload?.pdfBase64 ||
+      typeof payload.pdfBase64 !== "string" ||
+      payload.pdfBase64.length > 15 * 1024 * 1024
+    ) {
+      return { success: false, error: "Lampiran PDF rapor tidak valid atau terlalu besar (maksimal 10MB)." };
     }
 
     const dosen = await prisma.dosen.findUnique({
@@ -2296,10 +2386,10 @@ export async function sendRaporDosenEmailAction(payload: {
       return { success: false, error: "Data dosen tidak ditemukan." };
     }
 
-    if (!dosen.email || !dosen.email.trim()) {
+    if (!dosen.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(dosen.email.trim())) {
       return {
         success: false,
-        error: "Email belum diisi pada Data Dosen.",
+        error: "Email belum diisi atau formatnya tidak valid pada Data Dosen.",
       };
     }
 
@@ -2387,6 +2477,17 @@ export async function sendRaporDosenEmailAction(payload: {
         : "-";
 
     const pdfBuffer = Buffer.from(payload.pdfBase64, "base64");
+    if (!isValidPdfBuffer(pdfBuffer)) {
+      return {
+        success: false,
+        error: "Berkas lampiran tidak valid (bukan format dokumen PDF yang sah).",
+      };
+    }
+
+    const safeFilename = sanitizeContentDispositionFilename(
+      payload.pdfFilename || "Rapor_Dosen.pdf",
+      "Rapor_Dosen.pdf"
+    );
 
     await sendRaporDosenEmail({
       toEmail: dosen.email.trim(),
@@ -2400,7 +2501,7 @@ export async function sendRaporDosenEmailAction(payload: {
       nilaiAkhirStr,
       predikatStr,
       pdfBuffer,
-      pdfFilename: payload.pdfFilename,
+      pdfFilename: safeFilename,
     });
 
     return {
@@ -2408,10 +2509,9 @@ export async function sendRaporDosenEmailAction(payload: {
       message: `Email berhasil dikirim ke ${dosen.email.trim()}!`,
     };
   } catch (error: any) {
-    console.error("Error sendRaporDosenEmailAction:", error);
     return {
       success: false,
-      error: error?.message || "Gagal mengirim email rapor dosen.",
+      error: sanitizeActionError("rapor.sendRaporDosenEmailAction", error, "Gagal mengirim email rapor dosen."),
     };
   }
 }
@@ -2481,9 +2581,14 @@ export async function previewTridharmaImportAction(
   semesterId: string
 ): Promise<{ success: boolean; data?: PreviewTridharmaResult; error?: string }> {
   try {
+    await requireAdminOrSuper();
+
     const file = formData.get("file") as File;
     if (!file) {
       return { success: false, error: "Berkas Excel tidak ditemukan." };
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      return { success: false, error: "Ukuran file Excel maksimal 10MB." };
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -2576,10 +2681,7 @@ export async function saveTridharmaImportAction(payload: {
   fileName?: string;
 }): Promise<{ success: boolean; count: number; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, count: 0, error: "Akses ditolak. Fitur import Tridharma hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     const config = await getRaporConfig(payload.semesterId);
     let updatedCount = 0;
@@ -2677,9 +2779,14 @@ export async function previewRekapLampauImportAction(
   semesterId: string
 ): Promise<{ success: boolean; data?: PreviewRekapLampauResult; error?: string }> {
   try {
+    await requireAdminOrSuper();
+
     const file = formData.get("file") as File;
     if (!file) {
       return { success: false, error: "Berkas Excel tidak ditemukan." };
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      return { success: false, error: "Ukuran file Excel maksimal 10MB." };
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -2795,10 +2902,7 @@ export async function saveRekapLampauImportAction(payload: {
   fileName?: string;
 }): Promise<{ success: boolean; count: number; error?: string }> {
   try {
-    const session = await auth();
-    if (!session?.user || (session.user as any).role === "DOSEN") {
-      return { success: false, count: 0, error: "Akses ditolak. Fitur import rekap lampau hanya dapat dilakukan oleh Admin QAU atau Super Admin." };
-    }
+    await requireAdminOrSuper();
 
     const config = await getRaporConfig(payload.semesterId);
     let savedCount = 0;

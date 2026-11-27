@@ -2,7 +2,8 @@
 // Halaman Laporan Performa Program Studi per Periode Tanggal (Senin - Minggu)
 
 import { Metadata } from "next";
-import { auth } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getVerifiedSession } from "@/lib/action-auth";
 import { getLaporanProdi } from "@/actions/laporan";
 import { getWeekDates } from "@/lib/utils";
 import LaporanProdiClient from "./LaporanProdiClient";
@@ -27,10 +28,13 @@ interface LaporanProdiPageProps {
 export default async function LaporanProdiPage({
   searchParams,
 }: LaporanProdiPageProps) {
-  const session = await auth();
-  const userRole = (session?.user as any)?.role;
-  const userProdiIds = ((session?.user as any)?.prodiIds as string[]) || [];
-  const isDosen = userRole === "DOSEN";
+  const session = await getVerifiedSession();
+  if (!session) {
+    redirect("/login");
+  }
+  const userRole = session.user.role;
+  const userProdiIds = session.user.prodiIds;
+  const isDosen = userRole !== "ADMIN" && userRole !== "SUPER_ADMIN";
 
   const resolvedSearchParams = await searchParams;
 

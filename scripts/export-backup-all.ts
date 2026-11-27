@@ -9,13 +9,20 @@ import * as fs from "fs";
 import * as path from "path";
 import ExcelJS from "exceljs";
 
-const NEON_DIRECT_URL =
-  "postgresql://neondb_owner:npg_fcvHmLBPhn43@ep-crimson-heart-b3076drq.c-4.ap-southeast-1.aws.neon.tech/neondb?sslmode=require";
+const BACKUP_DATABASE_URL =
+  process.env.DIRECT_URL || process.env.DATABASE_URL;
+
+if (!BACKUP_DATABASE_URL) {
+  console.error(
+    "ERROR: Environment variable DIRECT_URL atau DATABASE_URL wajib diset sebelum menjalankan skrip backup."
+  );
+  process.exit(1);
+}
 
 const prisma = new PrismaClient({
   datasources: {
     db: {
-      url: NEON_DIRECT_URL,
+      url: BACKUP_DATABASE_URL,
     },
   },
 });
@@ -102,9 +109,9 @@ async function exportAll() {
   // Implicit many-to-many _UserProdis
   let userProdis: { A: string; B: string }[] = [];
   try {
-    userProdis = (await prisma.$queryRawUnsafe(
-      'SELECT "A", "B" FROM "_UserProdis"'
-    )) as { A: string; B: string }[];
+    userProdis = await prisma.$queryRaw<{ A: string; B: string }[]>`
+      SELECT "A", "B" FROM "_UserProdis"
+    `;
   } catch (err) {
     console.warn("Catatan: _UserProdis tidak ditemukan atau kosong.");
   }

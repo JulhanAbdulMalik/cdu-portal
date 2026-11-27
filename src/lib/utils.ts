@@ -317,20 +317,13 @@ export function formatSesiRange(sesiList: number[]): string {
   return ranges.join(", ");
 }
 
+import { sanitizeSafeUrl } from "@/lib/security";
+
 /**
  * Memastikan tautan eksternal (misal: Google Drive, file online, link dokumen)
- * selalu memiliki skema protokol valid (https://) dan tidak pernah dianggap
- * sebagai rute relatif oleh browser (sehingga tidak diarahkan ke localhost/domain aplikasi).
+ * selalu memiliki skema protokol aman (`https://`, `http://`, `mailto:`, atau path relatif internal `/...`)
+ * dan memblokir skema berbahaya (`javascript:`, `data:`, `vbscript:`, protocol-relative `//`).
  */
 export function formatExternalUrl(url?: string | null): string {
-  if (!url) return "";
-  const trimmed = url.trim();
-  if (!trimmed) return "";
-  // Jika sudah memiliki protokol lengkap (http://, https://, mailto:, //)
-  if (/^(https?:\/\/|mailto:|\/\/)/i.test(trimmed)) {
-    return trimmed;
-  }
-  // Bersihkan slash di awal jika ada, lalu jadikan https://
-  const cleanUrl = trimmed.replace(/^\/+/, "");
-  return `https://${cleanUrl}`;
+  return sanitizeSafeUrl(url, { allowRelative: true });
 }
