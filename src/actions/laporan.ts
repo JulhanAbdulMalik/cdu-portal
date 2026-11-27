@@ -20,12 +20,10 @@ import {
   getEstimatedSessionDate,
   getCurrentActiveSessionNumber,
   DEFAULT_SEMESTER_START_DATE,
+  type HariLiburItem,
 } from "@/lib/utils";
 
-type HariLiburRange = {
-  tanggalMulai: Date | string;
-  tanggalSelesai: Date | string;
-};
+type HariLiburRange = HariLiburItem;
 
 type SemesterWithOptionalLibur = {
   hariLibur?: HariLiburRange[];
@@ -236,8 +234,9 @@ export async function getRekapLaporan(
           activeSemesterId: activeSemester?.id || allSemesters[0]?.id || "",
           currentActiveSesi: activeSemester
             ? getCurrentActiveSessionNumber(
-                activeSemester.tanggalMulai ?? DEFAULT_SEMESTER_START_DATE,
-                new Date(),
+                activeSemester.tanggalMulai
+                  ? new Date(activeSemester.tanggalMulai).toISOString().split("T")[0]
+                  : DEFAULT_SEMESTER_START_DATE,
                 []
               )
             : 1,
@@ -1009,8 +1008,9 @@ export async function getLaporanProdi(
           prodiReportList: [],
           semesters: allSemesters,
           activeSemesterId: semesterId || activeSemester?.id || "",
-          currentActiveSesi: 1,
-          summary: {
+          startDate: startDate || "",
+          endDate: endDate || "",
+          globalSummary: {
             totalProdi: 0,
             totalKelasSemua: 0,
             totalDosenSemua: 0,
@@ -1396,7 +1396,7 @@ export async function getLaporanProdi(
             entry.totalRegularSesiRentang++;
             if (pilar.score !== null) {
               entry.totalSkor3PilarRentang += pilar.score;
-              entry.maxSkor3PilarRentang += pilar.maxScore;
+              entry.maxSkor3PilarRentang += pilar.maxScore ?? 0;
             }
             if (pilar.hasSL) entry.totalPilar1Rentang++;
             if (pilar.hasQT) entry.totalPilar2Rentang++;
@@ -1673,7 +1673,7 @@ export async function getLaporanFakultas(
   try {
     void _callerAllowedProdiIds;
     await requireAdminOrSuper();
-    const allowedProdiIds: string[] | undefined = undefined;
+    const allowedProdiIds = undefined as string[] | undefined;
 
     const isSesiMode = Boolean(sesiNumber && sesiNumber >= 1 && sesiNumber <= 16);
     const targetSesi = isSesiMode ? (sesiNumber as number) : null;
