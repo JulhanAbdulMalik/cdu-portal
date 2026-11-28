@@ -332,9 +332,33 @@ export default function MonitoringGridClient({
   // di server oleh worker, jadi grid cukup menyelaraskan nilai terbaru (tanpa menandai ada
   // perubahan). Konten selalu; tanggal & dosen pengajar sesi (diisi oleh Cek
   // nusaputra.app) juga ikut diselaraskan. Kehadiran tetap milik operator.
-  function handleCekEdlinkSelesai(sesiTerbaru: SesiEdlinkTerbaru[]) {
+  // Tanggal sesi 8 (UTS) kelas ini: tanggal di CDU, atau estimasi kalender bila belum diisi.
+  // Dipakai tombol "Cek 1–8" untuk konfirmasi bila UTS sudah lewat.
+  const tanggalUtsKelas = useMemo(() => {
+    const uts = sesiList.find((s) => s.nomorSesi === 8);
+    if (uts?.tanggal) {
+      return typeof uts.tanggal === "string"
+        ? uts.tanggal.split("T")[0]
+        : new Date(uts.tanggal).toISOString().split("T")[0];
+    }
+    if (!currentKelas) return null;
+    const semStartStr = currentKelas.semester?.tanggalMulai
+      ? new Date(currentKelas.semester.tanggalMulai).toISOString().split("T")[0]
+      : DEFAULT_SEMESTER_START_DATE;
+    const est = getEstimatedSessionDate(8, currentKelas.jadwalHari, semStartStr, currentKelas.semester?.hariLibur);
+    return est ? est.toISOString().split("T")[0] : null;
+  }, [sesiList, currentKelas]);
+
+  function handleCekEdlinkSelesai(
+    sesiTerbaru: SesiEdlinkTerbaru[],
+    _syncedAt: Date | string | null,
+    rentang: { mulai: number; sampai: number }
+  ) {
+    void _syncedAt;
     setSesiList((prev) =>
       prev.map((s) => {
+        // Hanya sesi dalam rentang tombol (Cek 1–8 / Cek 9–16) yang mungkin berubah di server.
+        if (s.nomorSesi < rentang.mulai || s.nomorSesi > rentang.sampai) return s;
         const t = sesiTerbaru.find((x) => x.id === s.id);
         if (!t) return s;
         const updated: MonitoringSesiData = {
@@ -957,7 +981,7 @@ export default function MonitoringGridClient({
             <span>Import Edlink</span>
           </button>
 
-          {/* Cek langsung dari Edlink (via worker edlink-sync) */}
+          {/* Cek langsung dari Edlink / nusaputra.app (via worker edlink-sync): dua tombol "Cek 1–8" & "Cek 9–16" */}
           {currentKelas && (
             <CekEdlinkButton
               kelasId={currentKelas.id}
@@ -969,6 +993,7 @@ export default function MonitoringGridClient({
                 currentKelas.sumberLms === "NUSAPUTRA_APP" ? currentKelas.externalSyncedAt : currentKelas.edlinkSyncedAt
               }
               sumberLms={currentKelas.sumberLms}
+              tanggalUts={tanggalUtsKelas}
               disabled={hasUnsavedChanges || saving}
               onSelesai={handleCekEdlinkSelesai}
             />

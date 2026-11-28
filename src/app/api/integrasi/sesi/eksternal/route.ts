@@ -15,6 +15,9 @@
 //     Sesi tanpa dosen di nusaputra.app tidak diubah.
 //   - Kehadiran TIDAK pernah disentuh (tetap diisi manual operator).
 //   - Hanya untuk kelas sumberLms = NUSAPUTRA_APP (dicari lewat externalId).
+//   - Rentang sesi: hanya sesi di dalam rentang tombol "Cek 1–8" / "Cek 9–16" (permintaan cek
+//     PROSES kelas ini) yang diubah — konten, tanggal, maupun dosen. Sesi di luar rentang dilewati.
+//     Tanpa permintaan aktif (sinkron terjadwal / uji manual) → semua sesi 1–16.
 //   - dryRun=true: hitung perubahan tanpa menulis.
 //
 // Body:
@@ -34,6 +37,8 @@ import { prisma } from "@/lib/prisma";
 import { checkIntegrasiAuth, jsonError } from "@/lib/integrasi-auth";
 import { KOMPONEN_KONTEN } from "@/lib/edlink-mapper";
 import { clearLaporanMemoryCache } from "@/lib/cache-store";
+import { dalamRentang, labelRentang } from "@/lib/cek-rentang";
+import { rentangCekAktif } from "@/lib/cek-rentang-server";
 import type { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -97,6 +102,8 @@ export async function POST(req: NextRequest) {
   if (!kelas) return jsonError("Kelas dengan externalId ini belum diimpor ke CDU", 404);
   if (kelas.sumberLms !== "NUSAPUTRA_APP") return jsonError("Kelas ini bukan kelas sumber nusaputra.app", 409);
 
+  const { rentang } = await rentangCekAktif(kelas.id);
+
   const perubahan: Array<{ nomorSesi: number; field: string; dari: unknown; ke: unknown }> = [];
   const lewati: Array<{ nomorSesi: number; alasan: string }> = [];
   const selisihJadwal: Array<{ nomorSesi: number; cdu: string; sumber: string }> = [];
@@ -142,6 +149,12 @@ export async function POST(req: NextRequest) {
       continue;
     }
     nomorDilihat.add(nomor);
+
+    // Di luar rentang: jangan sentuh apa pun (termasuk tidak membuat dosen baru)
+    if (!dalamRentang(nomor, rentang)) {
+      lewati.push({ nomorSesi: nomor, alasan: `di luar rentang cek sesi ${labelRentang(rentang)}` });
+      continue;
+    }
 
     const sesi = kelas.monitoringSesi.find((x) => x.nomorSesi === nomor);
     if (!sesi) {
@@ -231,6 +244,7 @@ export async function POST(req: NextRequest) {
     kodeKelas: kelas.kodeKelas,
     externalId,
     dryRun,
+    rentang,
     sesiDiperbarui: updates.length,
     perubahan,
     lewati,

@@ -6,6 +6,8 @@
 //   mode "merge" (default):
 //     - Komponen konten hanya dinaikkan false/null → true (tidak pernah menghapus
 //       centang yang sudah diisi staf CDU).
+//     - RENTANG: hanya sesi di dalam rentang tombol "Cek 1–8" / "Cek 9–16" (permintaan cek
+//       PROSES kelas ini) yang diubah; sesi lain dilewati. Tanpa permintaan aktif → sesi 1–16.
 //     - HANYA KONTEN: tanggal, dosen pengajar, dan kehadiran TIDAK PERNAH diubah
 //       (keputusan CDU Nov 2026). Parameter isiKehadiran diabaikan; `selisihJadwal`
 //       selalu kosong. Bila nanti sinkron tanggal/dosen dibutuhkan, buat fitur
@@ -30,6 +32,8 @@ import { prisma } from "@/lib/prisma";
 import { checkIntegrasiAuth, jsonError } from "@/lib/integrasi-auth";
 import { EdlinkSection, KOMPONEN_KONTEN, mapEdlinkSection } from "@/lib/edlink-mapper";
 import { clearLaporanMemoryCache } from "@/lib/cache-store";
+import { dalamRentang, labelRentang } from "@/lib/cek-rentang";
+import { rentangCekAktif } from "@/lib/cek-rentang-server";
 import type { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -83,6 +87,10 @@ export async function POST(req: NextRequest) {
   if (parsedGroupId !== undefined && kelas.edlinkGroupId && parsedGroupId !== kelas.edlinkGroupId) {
     return jsonError("edlinkGroupId tidak cocok dengan kelas", 409);
   }
+  // Rentang sesi dari tombol "Cek 1–8" / "Cek 9–16" (permintaan cek PROSES kelas ini).
+  // Tanpa permintaan aktif (sinkron terjadwal / uji manual) → semua sesi 1–16.
+  const { rentang } = await rentangCekAktif(kelas.id);
+
   const salahGrup = sections.find((s) => s.groupId && kelas.edlinkGroupId && Number(s.groupId) !== kelas.edlinkGroupId);
   if (salahGrup) return jsonError(`Section ${salahGrup.id} bukan milik grup Edlink kelas ini`, 409);
 
@@ -111,6 +119,11 @@ export async function POST(req: NextRequest) {
       konten: Object.fromEntries(KOMPONEN_KONTEN.map((k) => [k, m[k]])),
       bukti: m.bukti,
     });
+
+    if (!dalamRentang(m.nomorSesi, rentang)) {
+      lewati.push({ nomorSesi: m.nomorSesi, alasan: `di luar rentang cek sesi ${labelRentang(rentang)}` });
+      continue;
+    }
 
     const sesi = kelas.monitoringSesi.find((s) => s.nomorSesi === m.nomorSesi);
     if (!sesi) {
@@ -175,6 +188,7 @@ export async function POST(req: NextRequest) {
     edlinkGroupId: kelas.edlinkGroupId,
     mode,
     dryRun,
+    rentang,
     sesiDiperbarui: updates.length,
     perubahan,
     lewati,

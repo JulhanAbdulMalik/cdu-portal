@@ -42,13 +42,25 @@ export async function POST(req: NextRequest) {
     }),
   ]);
 
-  // Claim atomik: UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING
+  // Claim atomik: UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING.
+  // Maksimal satu permintaan per kelas yang diproses sekaligus: rentang sesi (Cek 1–8 / 9–16)
+  // dibaca endpoint /api/integrasi/sesi dari permintaan PROSES kelas itu, jadi dua permintaan
+  // kelas yang sama tidak boleh PROSES bersamaan.
   const diambil = await prisma.$queryRaw<Array<{ id: string; kelasId: string }>>`
     UPDATE "EdlinkCekRequest" SET status = 'PROSES', "diambilAt" = NOW()
     WHERE id IN (
-      SELECT id FROM "EdlinkCekRequest"
-      WHERE status = 'PENDING'
-      ORDER BY "createdAt" ASC
+      SELECT r.id FROM "EdlinkCekRequest" r
+      WHERE r.status = 'PENDING'
+        AND NOT EXISTS (
+          SELECT 1 FROM "EdlinkCekRequest" p
+          WHERE p."kelasId" = r."kelasId" AND p.status = 'PROSES'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "EdlinkCekRequest" o
+          WHERE o."kelasId" = r."kelasId" AND o.status = 'PENDING'
+            AND (o."createdAt" < r."createdAt" OR (o."createdAt" = r."createdAt" AND o.id < r.id))
+        )
+      ORDER BY r."createdAt" ASC
       LIMIT ${maks}
       FOR UPDATE SKIP LOCKED
     )

@@ -385,6 +385,10 @@ model EdlinkCekRequest {
   status        StatusEdlinkCek @default(PENDING)
   dimintaOlehId String?
   hasil         Json? // ringkasan: { sesiDiperbarui, perubahan, selisihJadwal, ... }
+  // Rentang sesi yang boleh diperbarui oleh cek ini (tombol "Cek 1–8" / "Cek 9–16").
+  // null = semua sesi 1–16 (perilaku lama, mis. sinkron terjadwal).
+  sesiMulai     Int?
+  sesiSampai    Int?
   error         String?
   createdAt     DateTime        @default(now())
   diambilAt     DateTime?

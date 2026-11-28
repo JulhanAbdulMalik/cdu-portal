@@ -3,19 +3,26 @@
 // Tombol "Cek dari Edlink" di halaman monitoring kelas.
 //
 // Alur:
-//   1. Staf klik tombol → mintaCekEdlink(kelasId) membuat EdlinkCekRequest (PENDING).
+//   1. Staf klik tombol "Cek 1–8" / "Cek 9–16" → mintaCekEdlink(kelasId, paruh) membuat
+//      EdlinkCekRequest (PENDING) beserta rentang sesinya (sesiMulai/sesiSampai).
 //   2. Worker edlink-sync mengambil antrian via POST /api/integrasi/cek/ambil,
 //      menarik data 16 sesi dari Edlink, mengirim ke /api/integrasi/sesi (mode merge),
 //      lalu melapor ke /api/integrasi/cek/{id}/selesai.
 //   3. Halaman memanggil getStatusCekEdlink(id) berkala sampai SELESAI/GAGAL,
 //      lalu memperbarui grid dengan data sesi terbaru.
+//
+// Rentang sesi: CDU (bukan worker) yang membatasi. Endpoint /api/integrasi/sesi(/eksternal)
+// hanya menyimpan sesi di dalam rentang permintaan yang sedang PROSES (lihat lib/cek-rentang).
+// Satu kelas hanya boleh punya satu cek berjalan agar rentang tidak tertukar.
 
 import { prisma } from "@/lib/prisma";
 import { requireAdminOrSuper } from "@/lib/action-auth";
 import { sanitizeActionError } from "@/lib/security";
+import { RENTANG_PARUH, isParuhCek, labelRentang, rentangDariKolom, type ParuhCek } from "@/lib/cek-rentang";
 
-/** Permintaan yang masih berjalan lebih muda dari ini dipakai ulang (hindari dobel klik). */
-const REUSE_MS = 3 * 60 * 1000;
+// Permintaan yang masih PENDING/PROSES untuk kelas yang sama selalu dianggap aktif:
+// tombol yang sama dipakai ulang, rentang lain ditolak sampai selesai. Permintaan macet
+// tidak menggantung selamanya: /api/integrasi/cek/ambil menandai PENDING > 30 menit GAGAL.
 
 export type StatusCekEdlink = "PENDING" | "PROSES" | "SELESAI" | "GAGAL";
 
@@ -24,15 +31,20 @@ export interface HasilCekEdlink {
   perubahan?: Array<{ nomorSesi: number; field: string; dari: unknown; ke: unknown }>;
   selisihJadwal?: Array<{ nomorSesi: number; cdu: string; edlink: string }>;
   dosenBaru?: Array<{ nama: string; nidn: string | null }>;
+  lewati?: Array<{ nomorSesi: number; alasan: string }>;
 }
 
-export async function mintaCekEdlink(kelasId: string) {
+export async function mintaCekEdlink(kelasId: string, paruh: ParuhCek) {
   try {
     const session = await requireAdminOrSuper();
 
     if (!kelasId || typeof kelasId !== "string" || kelasId.trim().length > 64) {
       return { success: false, error: "ID kelas tidak valid" };
     }
+    if (!isParuhCek(paruh)) {
+      return { success: false, error: "Rentang sesi cek tidak valid (pilih Cek 1–8 atau Cek 9–16)" };
+    }
+    const rentang = RENTANG_PARUH[paruh];
 
     const kelas = await prisma.kelas.findUnique({
       where: { id: kelasId.trim() },
@@ -53,15 +65,29 @@ export async function mintaCekEdlink(kelasId: string) {
       where: {
         kelasId: kelas.id,
         status: { in: ["PENDING", "PROSES"] },
-        createdAt: { gte: new Date(Date.now() - REUSE_MS) },
       },
       orderBy: { createdAt: "desc" },
-      select: { id: true },
+      select: { id: true, sesiMulai: true, sesiSampai: true },
     });
-    if (berjalan) return { success: true, requestId: berjalan.id };
+    if (berjalan) {
+      const r = rentangDariKolom(berjalan.sesiMulai, berjalan.sesiSampai);
+      // Dobel klik tombol yang sama → pakai ulang permintaan yang sedang berjalan
+      if (r.mulai === rentang.mulai && r.sampai === rentang.sampai) {
+        return { success: true, requestId: berjalan.id };
+      }
+      return {
+        success: false,
+        error: `Cek sesi ${labelRentang(r)} untuk kelas ini masih berjalan. Tunggu selesai, lalu coba lagi.`,
+      };
+    }
 
     const req = await prisma.edlinkCekRequest.create({
-      data: { kelasId: kelas.id, dimintaOlehId: session.user.id },
+      data: {
+        kelasId: kelas.id,
+        dimintaOlehId: session.user.id,
+        sesiMulai: rentang.mulai,
+        sesiSampai: rentang.sampai,
+      },
       select: { id: true },
     });
     return { success: true, requestId: req.id };
@@ -91,6 +117,8 @@ export async function getStatusCekEdlink(requestId: string) {
         error: true,
         createdAt: true,
         selesaiAt: true,
+        sesiMulai: true,
+        sesiSampai: true,
       },
     });
     if (!req) return { success: false, error: "Permintaan tidak ditemukan" };
@@ -132,6 +160,7 @@ export async function getStatusCekEdlink(requestId: string) {
         status: req.status as StatusCekEdlink,
         hasil: (req.hasil ?? null) as HasilCekEdlink | null,
         error: req.error,
+        rentang: rentangDariKolom(req.sesiMulai, req.sesiSampai),
         edlinkSyncedAt:
           (kelas?.sumberLms === "NUSAPUTRA_APP" ? kelas?.externalSyncedAt : kelas?.edlinkSyncedAt) ?? null,
         sesi: kelas?.monitoringSesi ?? null,
