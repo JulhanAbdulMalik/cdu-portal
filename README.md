@@ -1,13 +1,14 @@
-# 🎓 CDU Portal - Nusa Putra University
+# 🎓 CDU Portal v2.0 - Nusa Putra University
 
-[![Next.js](https://img.shields.io/badge/Next.js-16.3-black?style=for-the-badge&logo=next.js)](https://nextjs.org/)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-a80063?style=for-the-badge)](https://julhan.my.id)
+[![Next.js](https://img.shields.io/badge/Next.js-16.4-black?style=for-the-badge&logo=next.js)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-blue?style=for-the-badge&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178c6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![Prisma](https://img.shields.io/badge/Prisma-5.22-2D3748?style=for-the-badge&logo=prisma)](https://www.prisma.io/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?style=for-the-badge&logo=tailwind-css)](https://tailwindcss.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon.tech-336791?style=for-the-badge&logo=postgresql)](https://neon.tech/)
 
-**CDU Portal** adalah sistem informasi manajemen dan monitoring perkuliahan berbasis web terpadu yang dirancang khusus untuk **Curriculum Development Unit (CDU) Universitas Nusa Putra**.
+**CDU Portal v2.0** adalah sistem informasi manajemen dan monitoring perkuliahan berbasis web terpadu yang dirancang khusus untuk **Curriculum Development Unit (CDU) Universitas Nusa Putra**.
 
 Aplikasi ini mendigitalkan proses pemantauan 16 sesi perkuliahan per semester, standardisasi kelengkapan **3 Pilar Pembelajaran**, validasi kuota **Temu Virtual (Live Conference)**, otomasi import laporan LMS (Edlink/Sevima), penanganan pergantian dosen, pusat pengaduan/sanggahan (**Lapor CDU**), hingga rekapitulasi serta ekspor laporan eksekutif berformat Excel dan cetak PDF.
 
@@ -428,5 +429,5 @@ Aplikasi ini siap dideploy ke platform modern seperti **Vercel**:
 
 ## 📄 Lisensi & Hak Cipta
 
-Hak Cipta © 2026 **Julhan A Malik (CDU) - Universitas Nusa Putra**.  
+Hak Cipta © 2026 **Julhan A Malik** ([julhan.my.id](https://julhan.my.id)) **(CDU) - Universitas Nusa Putra**.  
 Seluruh hak cipta dilindungi undang-undang. Sistem ini dikembangkan untuk kebutuhan operasional internal Universitas Nusa Putra.

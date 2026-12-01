@@ -259,9 +259,20 @@ function LoginForm() {
           </div>
 
           {/* Left Footer Info */}
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
-            <span>Julhan A Malik &copy; {new Date().getFullYear()} Universitas Nusa Putra</span>
-            <span className="font-medium text-slate-400">CDU Portal v1.0</span>
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+            <span>
+              Created by{" "}
+              <a
+                href="https://julhan.my.id"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-slate-500 hover:text-[#a80063] underline decoration-slate-300 hover:decoration-[#a80063]/60 underline-offset-2 transition-colors"
+              >
+                julhan.my.id
+              </a>{" "}
+              &copy; {new Date().getFullYear()} Universitas Nusa Putra
+            </span>
+            <span className="font-medium text-slate-400 shrink-0">CDU Portal v2.0</span>
           </div>
         </div>
 
