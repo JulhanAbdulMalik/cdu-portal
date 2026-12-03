@@ -79,7 +79,7 @@ export async function POST(req: NextRequest) {
   const denied = checkIntegrasiAuth(req);
   if (denied) return denied;
 
-  let body: { externalId?: unknown; sesi?: unknown; dryRun?: unknown };
+  let body: { externalId?: unknown; sesi?: unknown; dryRun?: unknown; cekRequestId?: unknown };
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -102,7 +102,10 @@ export async function POST(req: NextRequest) {
   if (!kelas) return jsonError("Kelas dengan externalId ini belum diimpor ke CDU", 404);
   if (kelas.sumberLms !== "NUSAPUTRA_APP") return jsonError("Kelas ini bukan kelas sumber nusaputra.app", 409);
 
-  const { rentang } = await rentangCekAktif(kelas.id);
+  const { rentang } = await rentangCekAktif(
+    kelas.id,
+    typeof body?.cekRequestId === "string" ? body.cekRequestId : null,
+  );
 
   const perubahan: Array<{ nomorSesi: number; field: string; dari: unknown; ke: unknown }> = [];
   const lewati: Array<{ nomorSesi: number; alasan: string }> = [];

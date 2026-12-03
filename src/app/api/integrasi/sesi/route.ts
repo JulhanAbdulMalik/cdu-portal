@@ -49,6 +49,7 @@ export async function POST(req: NextRequest) {
     mode?: string;
     isiKehadiran?: boolean;
     dryRun?: boolean;
+    cekRequestId?: unknown;
   };
   let body: BodySesi;
   try {
@@ -89,7 +90,10 @@ export async function POST(req: NextRequest) {
   }
   // Rentang sesi dari tombol "Cek 1–8" / "Cek 9–16" (permintaan cek PROSES kelas ini).
   // Tanpa permintaan aktif (sinkron terjadwal / uji manual) → semua sesi 1–16.
-  const { rentang } = await rentangCekAktif(kelas.id);
+  const { rentang } = await rentangCekAktif(
+    kelas.id,
+    typeof body?.cekRequestId === "string" ? body.cekRequestId : null,
+  );
 
   const salahGrup = sections.find((s) => s.groupId && kelas.edlinkGroupId && Number(s.groupId) !== kelas.edlinkGroupId);
   if (salahGrup) return jsonError(`Section ${salahGrup.id} bukan milik grup Edlink kelas ini`, 409);
